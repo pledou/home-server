@@ -12,7 +12,7 @@
     state: directory
     owner: "{{ item.owner | default('root') }}"
     group: "{{ item.group | default('root') }}"
-    mode: "{{ item.mode | default('0700') }}"
+    mode: "{{ item.mode | default('u=rwx,g=o=') }}"
   loop:
     - name: gitlab-logs
     - name: gitlab-config
