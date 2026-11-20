@@ -68,6 +68,8 @@ services:
       RAG_EMBEDDING_ENGINE: "ollama"
       RAG_OLLAMA_BASE_URL: "http://ollama-embeddings-metrics:8082"
       RAG_EMBEDDING_MODEL: "{{ ia_ollama_embedding_model }}"
+
+      TERMINAL_SERVER_CONNECTIONS: '{{ [{"id": "terminals", "name": "Terminals", "enabled": true, "url": "http://open-terminal:8000", "key": open_terminal_api_key, "auth_type": "bearer", "config": {"access_grants": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]}}] | to_json }}'
     restart: always
     volumes:
       - open-webui:/app/backend/data
@@ -81,10 +83,11 @@ services:
       - webui_oauth_client_secret
       - webui_secret_key
     depends_on:
-     - ollama
-     - ollama-embeddings
-     - speaches
-     - chromadb
+      - ollama
+      - ollama-embeddings
+      - speaches
+      - chromadb
+      - open-terminal
 
   webui-api-proxy:
     labels:
@@ -315,6 +318,21 @@ services:
               capabilities: [gpu]
     {% endif %}
 
+  open-terminal:
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+    image: "{{ open_terminal_image }}:{{ open_terminal_version }}"
+    environment:
+      - OPEN_TERMINAL_MULTI_USER=true
+      - OPEN_TERMINAL_API_KEY={{ open_terminal_api_key }}
+    volumes:
+      - open-terminal:/home
+    restart: always
+    networks:
+      network:
+        aliases:
+          - open-terminal
+
   chromadb:
     labels:
       - com.centurylinklabs.watchtower.enable=true
@@ -426,6 +444,12 @@ volumes:
       o: bind
       device: "{{ docker_volumes_path }}/chromadb"
   nextcloud-mcp-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: "{{ docker_volumes_path }}/open-terminal"
+  open-terminal:
     driver: local
     driver_opts:
       type: none

@@ -47,6 +47,10 @@ ollama_metrics_request_duration_buckets:
 chromadb_image: "chromadb/chroma"
 chromadb_version: "latest"
 
+# Open Terminal
+open_terminal_image: "ghcr.io/open-webui/open-terminal"
+open_terminal_version: "main"
+
 # Ollama embeddings configuration (separate instance for embeddings)
 ollama_embeddings_image: "{{ ollama_image }}"
 ollama_embeddings_version: "{{ ollama_version }}"

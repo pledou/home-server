@@ -20,7 +20,7 @@
     - open-webui
     - chromadb
     - qdrant-data
-
+    - open-terminal
 
 - name: Check if Nextcloud MCP OIDC secrets already exist
   become: "{{ not local_safe }}"
@@ -237,6 +237,13 @@
     owner: "{{ ansible_user }}"
     group: "{{ ansible_user }}"
     mode: u=rwx,g=o=rx
+
+- name: Initialize Open Terminal API key
+  ansible.builtin.include_tasks: "../../tasks/retrieve_password.yml"
+  vars:
+    secrets:
+      - name: open_terminal_api_key
+        length: 32
 
 - name: Report detected IA GPU mode
   ansible.builtin.debug:
