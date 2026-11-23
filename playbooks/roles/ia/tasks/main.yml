@@ -22,6 +22,33 @@
     - qdrant-data
     - open-terminal
 
+- name: Resolve numeric UID/GID of host user for hermes-agent (HERMES_UID/HERMES_GID)
+  ansible.builtin.command:
+    argv:
+      - sh
+      - -c
+      - "printf '%s %s' \"$(id -u {{ ansible_user }})\" \"$(id -g {{ ansible_user }})\""
+  changed_when: false
+  check_mode: false
+  register: hermes_host_uid_gid
+  when: hermes_agent_enabled | bool
+
+- name: Set hermes-agent host UID/GID facts
+  ansible.builtin.set_fact:
+    hermes_agent_host_uid: "{{ (hermes_host_uid_gid.stdout | default('1000 1000')).split()[0] }}"
+    hermes_agent_host_gid: "{{ (hermes_host_uid_gid.stdout | default('1000 1000')).split()[1] }}"
+  when: hermes_agent_enabled | bool
+
+- name: Create Hermes Agent data directory (host-user owned for gateway uid)
+  become: "{{ not local_safe }}"
+  ansible.builtin.file:
+    path: "{{ docker_volumes_path }}/hermes-data"
+    state: directory
+    owner: "{{ hermes_agent_host_uid | default(1000) }}"
+    group: "{{ hermes_agent_host_gid | default(1000) }}"
+    mode: u=rwx,g=o=rx
+  when: hermes_agent_enabled | bool
+
 - name: Check if Nextcloud MCP OIDC secrets already exist
   become: "{{ not local_safe }}"
   ansible.builtin.stat:
@@ -314,6 +341,26 @@
               meta_launch_url: "https://ia.{{ app_domain_name }}"
               meta_description: "AI WebUI for speech and language processing"
               meta_publisher: "IA Services"
+          - provider:
+              name: "{{ hermes_dashboard_oauth_provider_name }}"
+              redirect_uris:
+                - url: "https://hermes.{{ app_domain_name }}/auth/callback"
+                  matching_mode: "strict"
+              client_type: "confidential"
+              sub_mode: "user_email"
+              include_claims_in_id_token: true
+              issuer_mode: "per_provider"
+              access_code_validity: "minutes=1"
+              access_token_validity: "minutes=10"
+              refresh_token_validity: "days=30"
+              scopes: "{{ hermes_dashboard_oidc_scopes }}"
+            app:
+              name: "Hermes Dashboard"
+              slug: "{{ hermes_dashboard_oauth_slug_name }}"
+              open_in_new_tab: true
+              meta_launch_url: "https://hermes.{{ app_domain_name }}"
+              meta_description: "Hermes Agent web dashboard (built-in WebUI)"
+              meta_publisher: "IA Services"
 
     - name: Set WebUI OAuth credentials as facts
       when:
@@ -323,6 +370,15 @@
       ansible.builtin.set_fact:
         webui_oauth_client_id: "{{ oauth_provider_client_id }}"
         webui_oauth_client_secret: "{{ oauth_provider_client_secret }}"
+
+    - name: Set Hermes Dashboard OAuth credentials as facts
+      when:
+        - oauth_provider_client_id is defined
+        - oauth_provider_client_secret is defined
+        - current_oauth_provider_name == hermes_dashboard_oauth_provider_name
+      ansible.builtin.set_fact:
+        hermes_dashboard_oauth_client_id: "{{ oauth_provider_client_id }}"
+        hermes_dashboard_oauth_client_secret: "{{ oauth_provider_client_secret }}"
 
     - name: Ensure secrets directory exists for Docker secret mounts
       become: true
@@ -353,6 +409,35 @@
       when:
         - webui_oauth_client_secret is defined
         - webui_oauth_client_secret | length > 0
+
+- name: Seed Hermes Agent config.yaml (once, preserved afterwards)
+  # Run AFTER the Authentik block above so the dashboard OIDC credentials are
+  # already set as facts when the file is first created.
+  # Seeded without force so dashboard/agent edits to $HERMES_HOME/config.yaml
+  # survive subsequent Ansible runs. Delete the file to re-apply this template.
+  become: "{{ not local_safe }}"
+  ansible.builtin.template:
+    src: hermes-config.yaml
+    dest: "{{ docker_volumes_path }}/hermes-data/config.yaml"
+    owner: "{{ hermes_agent_host_uid | default(1000) }}"
+    group: "{{ hermes_agent_host_gid | default(1000) }}"
+    mode: "0644"
+    force: false
+  when: hermes_agent_enabled | bool
+
+- name: Fix ownership of existing hermes-agent data (repairs root-owned leftovers)
+  # The volume is dedicated to the agent, so a full recursive chown is safe
+  # (unlike the image's targeted boot-time chown). Repairs config.yaml and any
+  # state files left root-owned by earlier failed boots.
+  become: "{{ not local_safe }}"
+  ansible.builtin.command:
+    argv:
+      - chown
+      - "-R"
+      - "{{ hermes_agent_host_uid | default(1000) }}:{{ hermes_agent_host_gid | default(1000) }}"
+      - "{{ docker_volumes_path }}/hermes-data"
+  changed_when: true
+  when: hermes_agent_enabled | bool
 
 - name: Create docker-compose stack file
   ansible.builtin.template:

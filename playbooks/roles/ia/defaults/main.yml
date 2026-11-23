@@ -51,6 +51,21 @@ chromadb_version: "latest"
 open_terminal_image: "ghcr.io/open-webui/open-terminal"
 open_terminal_version: "main"
 
+# Hermes Agent — built-in web dashboard (WebUI) with self-hosted OIDC login
+# (Authentik). The dashboard fails closed on non-loopback bind unless an auth
+# provider is configured, so the OIDC client below is required.
+# Docs: https://github.com/NousResearch/hermes-agent
+hermes_agent_enabled: true
+hermes_agent_image: "nousresearch/hermes-agent"
+hermes_agent_version: "latest"
+hermes_dashboard_port: 9119
+hermes_dashboard_hostname: "hermes.{{ app_domain_name }}"
+hermes_dashboard_oauth_provider_name: "hermes-dashboard-oauth-provider"
+hermes_dashboard_oauth_slug_name: "hermes-dashboard"
+hermes_dashboard_oauth_client_id: ""
+hermes_dashboard_oauth_client_secret: ""
+hermes_dashboard_oidc_scopes: "openid profile email"
+
 # Ollama embeddings configuration (separate instance for embeddings)
 ollama_embeddings_image: "{{ ollama_image }}"
 ollama_embeddings_version: "{{ ollama_version }}"
