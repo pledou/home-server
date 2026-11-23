@@ -1,0 +1,49 @@
+# Hermes Agent configuration (rendered by Ansible, seeded once into the
+# hermes-data volume at $HERMES_HOME/config.yaml).
+#
+# All model traffic goes through webui-api-proxy (nginx, OpenAI format):
+#   - chat completions: /v1/* -> Open WebUI -> ollama-metrics (with metrics)
+#   - TTS / STT:        /api/v1/audio/* -> speaches (OpenAI-compatible)
+# The dashboard (hermes.{{ app_domain_name }}) lets you tweak most of this
+# interactively; edits made in the dashboard or by the agent are preserved,
+# and Ansible does not overwrite an existing file.
+
+model:
+  # Ollama model served by the IA stack; the server already runs with
+  # OLLAMA_CONTEXT_LENGTH >= 64000, which Hermes requires for tool use.
+  default: "{{ ia_ollama_agent_model }}"
+  provider: "custom"
+  base_url: "http://webui-api-proxy:8080/v1"
+
+# Speech: OpenAI-compatible TTS/STT via the proxy (speaches backend).
+# "not-needed" placeholder key: local OpenAI-compatible server, no auth.
+tts:
+  provider: "openai"
+  openai:
+    model: "{{ speaches_tts_model }}"
+    voice: "{{ speaches_tts_voice }}"
+    base_url: "http://webui-api-proxy:8080/api/v1"
+    api_key: "not-needed"
+
+stt:
+  enabled: true
+  provider: "openai"
+  language: "fr"
+  openai:
+    model: "{{ speaches_stt_model }}"
+    base_url: "http://webui-api-proxy:8080/api/v1"
+    api_key: "not-needed"
+
+# Dashboard is enabled via HERMES_DASHBOARD=1 / HERMES_DASHBOARD_PORT /
+# HERMES_DASHBOARD_PUBLIC_URL environment variables in docker-compose. The
+# self-hosted OIDC (Authentik) login is configured here, under
+# dashboard.oauth.self_hosted — env vars of the same name would override it.
+dashboard:
+  oauth:
+    self_hosted:
+      # Hermes appends /.well-known/openid-configuration to this issuer itself,
+      # so give the Authentik provider base, not the full discovery URL.
+      issuer: "https://auth.{{ app_domain_name }}/application/o/{{ hermes_dashboard_oauth_slug_name }}"
+      client_id: "{{ hermes_dashboard_oauth_client_id }}"
+      client_secret: "{{ hermes_dashboard_oauth_client_secret }}"
+      scopes: "{{ hermes_dashboard_oidc_scopes }}"

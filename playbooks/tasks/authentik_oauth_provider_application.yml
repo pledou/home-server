@@ -104,6 +104,11 @@
       client_type: "{{ oauth_app.provider.client_type | default('confidential') }}"
       redirect_uris: "{{ oauth_app.provider.redirect_uris }}"
       sub_mode: "{{ oauth_app.provider.sub_mode | default('hashed_user_id') }}"
+      # REQUIRED — authentik defaults grant_types to an EMPTY list, and the
+      # authorize view rejects every authorization-code request with
+      # "invalid_request: The request is otherwise malformed" when the app has
+      # no grant types. Explicitly enable the code flow.
+      grant_types: "{{ oauth_app.provider.grant_types | default(['authorization_code']) }}"
       include_claims_in_id_token: "{{ oauth_app.provider.include_claims_in_id_token | default(true) }}"
       issuer_mode: "{{ oauth_app.provider.issuer_mode | default('per_provider') }}"
       access_code_validity: "{{ oauth_app.provider.access_code_validity | default('minutes=1') }}"
@@ -184,6 +189,92 @@
     - authentik_api_token is defined
     - oauth_app.provider is defined
     - existing_oauth_provider.json.results | length > 0
+
+# In authentik (2026.x), a provider created via API has NO signing key, so its
+# JWKS endpoint is empty and clients reject the ID token with
+# "The JWK Set did not contain any keys". Generate an RSA key and attach it.
+- name: "Get OAuth provider details (check signing key): {{ oauth_app.provider.name }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/providers/oauth2/{{ oauth_provider_pk }}/"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+    validate_certs: true
+  register: oauth_provider_detail
+  when:
+    - authentik_api_token is defined
+    - oauth_provider_pk is defined
+
+- name: "Generate signing key material (RSA-2048 self-signed): {{ oauth_app.provider.name }}"
+  ansible.builtin.shell: |
+    set -e
+    DIR=$(mktemp -d)
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+      -keyout "$DIR/key.pem" -out "$DIR/cert.pem" \
+      -subj "/CN={{ oauth_app.provider.name }}-signing-key"
+    echo "KEY=$(base64 -w0 "$DIR/key.pem")"
+    echo "CERT=$(base64 -w0 "$DIR/cert.pem")"
+    rm -rf "$DIR"
+  args:
+    executable: /bin/bash
+  check_mode: false
+  register: oauth_signing_key_material
+  when:
+    - authentik_api_token is defined
+    - oauth_provider_pk is defined
+    - oauth_provider_detail.json.signing_key is defined
+    - not oauth_provider_detail.json.signing_key
+
+- name: "Decode generated key material: {{ oauth_app.provider.name }}"
+  ansible.builtin.set_fact:
+    oauth_signing_key_pem: "{{ (oauth_signing_key_material.stdout_lines | select('match', '^KEY=') | first).split('KEY=', 1)[1] | b64decode }}"
+    oauth_signing_cert_pem: "{{ (oauth_signing_key_material.stdout_lines | select('match', '^CERT=') | first).split('CERT=', 1)[1] | b64decode }}"
+  when:
+    - authentik_api_token is defined
+    - oauth_provider_pk is defined
+    - oauth_provider_detail.json.signing_key is defined
+    - not oauth_provider_detail.json.signing_key
+
+- name: "Create signing key for OAuth provider: {{ oauth_app.provider.name }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/crypto/certificatekeypairs/"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      name: "{{ oauth_app.provider.name }}-signing-key"
+      certificate_data: "{{ oauth_signing_cert_pem }}"
+      key_data: "{{ oauth_signing_key_pem }}"
+    status_code: [201, 400]
+  register: oauth_signing_key_result
+  failed_when:
+    - oauth_signing_key_result.status == 400
+    - "'already exists' not in (oauth_signing_key_result.json | string | lower)"
+  changed_when: oauth_signing_key_result.status == 201
+  when:
+    - authentik_api_token is defined
+    - oauth_provider_pk is defined
+    - oauth_provider_detail.json.signing_key is defined
+    - not oauth_provider_detail.json.signing_key
+
+- name: "Attach signing key to OAuth provider: {{ oauth_app.provider.name }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/providers/oauth2/{{ oauth_provider_pk }}/"
+    method: PATCH
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      signing_key: "{{ oauth_signing_key_result.json.pk }}"
+    status_code: [200, 400]
+  when:
+    - authentik_api_token is defined
+    - oauth_provider_pk is defined
+    - oauth_provider_detail.json.signing_key is defined
+    - not oauth_provider_detail.json.signing_key
 
 - name: "Create application: {{ oauth_app.app.name }}"
   ansible.builtin.uri:
