@@ -89,20 +89,26 @@ services:
       - chromadb
       - open-terminal
 
-  webui-api-proxy:
+  openai-gateway:
+    # Uniform, keyless OpenAI-format API for the stack (was webui-api-proxy).
+    # Chat/completions now go ollama-metrics -> Ollama (native /v1 OpenAI
+    # endpoint, no API key); TTS/STT still go to speaches. See
+    # openai-gateway.conf. "webui-api-proxy" is kept as a transition alias so
+    # already-deployed clients (e.g. a seeded Hermes config.yaml) keep working.
     labels:
       - com.centurylinklabs.watchtower.enable=true
     image: nginx:alpine
     depends_on:
-      - webui
       - speaches
+      - ollama-metrics
     restart: always
     networks:
       network:
         aliases:
+          - openai-gateway
           - webui-api-proxy
     volumes:
-      - ./webui-api-proxy.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./openai-gateway.conf:/etc/nginx/conf.d/default.conf:ro
 
 
   ollama:

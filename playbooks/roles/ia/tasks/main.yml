@@ -351,7 +351,10 @@
               include_claims_in_id_token: true
               issuer_mode: "per_provider"
               access_code_validity: "minutes=1"
-              access_token_validity: "minutes=10"
+              # 6-hour ID/access token so the dashboard session persists across
+              # the whole workday (avoids repeated SSO popups; the dashboard
+              # session lifetime follows the ID token exp).
+              access_token_validity: "hours=6"
               refresh_token_validity: "days=30"
               scopes: "{{ hermes_dashboard_oidc_scopes }}"
             app:
@@ -459,10 +462,10 @@
     dest: "{{ stacks_base_path }}/ia/ollama-metrics.Dockerfile"
     mode: u=rwx,g=o=rx
 
-- name: Create OpenWebUI API proxy config
+- name: Create OpenAI gateway config (keyless OpenAI-format API for the stack)
   ansible.builtin.template:
-    src: webui-api-proxy.conf
-    dest: "{{ stacks_base_path }}/ia/webui-api-proxy.conf"
+    src: openai-gateway.conf
+    dest: "{{ stacks_base_path }}/ia/openai-gateway.conf"
     mode: u=rw,g=o=r
 
 - name: Deploy stack from a compose file
