@@ -413,19 +413,56 @@
         - webui_oauth_client_secret is defined
         - webui_oauth_client_secret | length > 0
 
-- name: Seed Hermes Agent config.yaml (once, preserved afterwards)
-  # Run AFTER the Authentik block above so the dashboard OIDC credentials are
-  # already set as facts when the file is first created.
-  # Seeded without force so dashboard/agent edits to $HERMES_HOME/config.yaml
-  # survive subsequent Ansible runs. Delete the file to re-apply this template.
+# Hermes config.yaml: the playbook owns the "managed sections" (model endpoint,
+# TTS/STT, dashboard OIDC). On every run they are rendered from the template
+# and deep-merged INTO the existing file — keys added later by the dashboard
+# or the agent are preserved, while managed keys always follow the playbook
+# (this is what re-applies e.g. a gateway rename without touching the rest).
+# First run (no file yet) simply creates it from the template.
+# Run AFTER the Authentik block above so the dashboard OIDC credentials are
+# already set as facts when the merge happens.
+- name: "Hermes: stat existing config.yaml"
+  ansible.builtin.stat:
+    path: "{{ docker_volumes_path }}/hermes-data/config.yaml"
+  register: hermes_config_stat
+  when: hermes_agent_enabled | bool
+
+- name: "Hermes: slurp existing config.yaml (remote file read)"
+  # slurp is a MODULE (runs on the NUC), not a lookup — lookups like
+  # ansible.builtin.file read from the Ansible controller, not the target.
   become: "{{ not local_safe }}"
-  ansible.builtin.template:
-    src: hermes-config.yaml
+  ansible.builtin.slurp:
+    src: "{{ docker_volumes_path }}/hermes-data/config.yaml"
+  register: hermes_config_slurp
+  when:
+    - hermes_agent_enabled | bool
+    - hermes_config_stat.stat.exists
+
+- name: "Hermes: decode slurped config"
+  ansible.builtin.set_fact:
+    hermes_existing_config_raw: "{{ hermes_config_slurp.content | default('') | b64decode }}"
+  when: hermes_agent_enabled | bool
+
+- name: "Hermes: merge managed sections into existing config (managed keys win)"
+  ansible.builtin.set_fact:
+    hermes_merged_config: >-
+      {{ (hermes_existing_config_raw | default('') | from_yaml | default({}, true))
+          | combine(lookup('ansible.builtin.template', 'hermes-config.yaml') | from_yaml, recursive=True) }}
+  when: hermes_agent_enabled | bool
+
+- name: "Hermes: flag whether the config file content will change"
+  ansible.builtin.set_fact:
+    hermes_config_changed: "{{ (hermes_existing_config_raw | default('')) != (hermes_merged_config | to_nice_yaml) }}"
+  when: hermes_agent_enabled | bool
+
+- name: "Hermes: write merged config.yaml (managed sections re-applied every run)"
+  become: "{{ not local_safe }}"
+  ansible.builtin.copy:
+    content: "{{ hermes_merged_config | to_nice_yaml }}"
     dest: "{{ docker_volumes_path }}/hermes-data/config.yaml"
     owner: "{{ hermes_agent_host_uid | default(1000) }}"
     group: "{{ hermes_agent_host_gid | default(1000) }}"
     mode: "0644"
-    force: false
   when: hermes_agent_enabled | bool
 
 - name: Fix ownership of existing hermes-agent data (repairs root-owned leftovers)
@@ -474,6 +511,23 @@
     build: "always"
     state: present
     project_src: "{{ stacks_base_path }}/ia"
+
+- name: "Hermes: restart agent to load the new config (only when it changed)"
+  # The gateway reads config.yaml at boot; a plain config change does not
+  # recreate the container during the deploy step, so reload it here (after
+  # deploy, so the compose file on disk is the current one).
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - -f
+      - "{{ stacks_base_path }}/ia/docker-compose.yml"
+      - restart
+      - hermes-agent
+  changed_when: true
+  when:
+    - hermes_agent_enabled | bool
+    - hermes_config_changed | bool
 
 - name: Wait for Ollama API tags endpoint
   ansible.builtin.uri:
