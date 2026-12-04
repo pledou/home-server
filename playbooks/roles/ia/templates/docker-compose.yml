@@ -68,8 +68,6 @@ services:
       RAG_EMBEDDING_ENGINE: "ollama"
       RAG_OLLAMA_BASE_URL: "http://ollama-embeddings-metrics:8082"
       RAG_EMBEDDING_MODEL: "{{ ia_ollama_embedding_model }}"
-
-      TERMINAL_SERVER_CONNECTIONS: '{{ [{"id": "terminals", "name": "Terminals", "enabled": true, "url": "http://open-terminal:8000", "key": open_terminal_api_key, "auth_type": "bearer", "config": {"access_grants": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]}}] | to_json }}'
     restart: always
     volumes:
       - open-webui:/app/backend/data
@@ -87,7 +85,6 @@ services:
       - ollama-embeddings
       - speaches
       - chromadb
-      - open-terminal
 
   openai-gateway:
     # Uniform, keyless OpenAI-format API for the stack (was webui-api-proxy).
@@ -324,61 +321,53 @@ services:
               capabilities: [gpu]
     {% endif %}
 
-  open-terminal:
-    labels:
-      - com.centurylinklabs.watchtower.enable=true
-    image: "{{ open_terminal_image }}:{{ open_terminal_version }}"
-    environment:
-      - OPEN_TERMINAL_MULTI_USER=true
-      - OPEN_TERMINAL_API_KEY={{ open_terminal_api_key }}
-    volumes:
-      - open-terminal:/home
-    restart: always
-    networks:
-      network:
-        aliases:
-          - open-terminal
-
-  {% if hermes_agent_enabled | bool %}
-  hermes-agent:
+  # Hermes Agent: ONE CONTAINER PER USER (see hermes_users in the role
+  # defaults). Each user gets a dedicated HERMES_HOME (hermes-data-<user>),
+  # their host UID/GID, a dedicated dashboard hostname and a dedicated OIDC
+  # client. The shared single-agent mode and open-terminal were removed:
+  # shared agent state = no per-user security.
+  {% for hermes_user in hermes_users_provisioned %}
+  hermes-{{ hermes_user.slug }}:
     labels:
       - com.centurylinklabs.watchtower.enable=true
       - traefik.enable=true
       - traefik.docker.network=traefik_backend
       - traefik.constraint-label=traefik_backend
-      - traefik.http.routers.ia-hermes-https.rule=Host(`{{ hermes_dashboard_hostname }}`)
-      - traefik.http.routers.ia-hermes-https.entrypoints=https
-      - traefik.http.routers.ia-hermes-https.tls=true
-      - traefik.http.routers.ia-hermes-https.tls.certresolver=le
-      - traefik.http.services.ia-hermes.loadbalancer.server.port={{ hermes_dashboard_port }}
+      - traefik.http.routers.ia-hermes-{{ hermes_user.slug }}-https.rule=Host(`hermes-{{ hermes_user.slug }}.{{ app_domain_name }}`)
+      - traefik.http.routers.ia-hermes-{{ hermes_user.slug }}-https.entrypoints=https
+      - traefik.http.routers.ia-hermes-{{ hermes_user.slug }}-https.tls=true
+      - traefik.http.routers.ia-hermes-{{ hermes_user.slug }}-https.tls.certresolver=le
+      - traefik.http.services.ia-hermes-{{ hermes_user.slug }}.loadbalancer.server.port={{ hermes_dashboard_port }}
     image: "{{ hermes_agent_image }}:{{ hermes_agent_version }}"
     # The container's main program is the long-running gateway (headless, no
     # TTY needed). With NO command the image defaults to the interactive REPL,
     # which exits immediately without a TTY and takes the container down with
     # it (restart loop). The dashboard runs as a separate s6 service and reads
-    # its OIDC credentials from $HERMES_HOME/config.yaml (hermes-data/config.yaml,
-    # seeded by Ansible under dashboard.oauth.self_hosted) — no env vars needed.
+    # its OIDC credentials from $HERMES_HOME/config.yaml
+    # (hermes-data-<user>/config.yaml, provisioned per user by Ansible under
+    # dashboard.oauth.self_hosted) — no env vars needed.
     command: hermes gateway run
     environment:
-      # Remap the container's hermes user to the host user so the bind-mounted
-      # data volume (/opt/data) is writable — the image's stage2 hook chowns the
-      # volume to this UID at boot ("unsafe_control_path" / read-only fixes).
-      HERMES_UID: "{{ hermes_agent_host_uid | default(1000) }}"
-      HERMES_GID: "{{ hermes_agent_host_gid | default(1000) }}"
+      # Remap the container's hermes user to this user's host UID/GID so the
+      # bind-mounted data volume (/opt/data) is writable — the image's stage2
+      # hook chowns the volume to this UID at boot ("unsafe_control_path" /
+      # read-only fixes).
+      HERMES_UID: "{{ hermes_user.uid }}"
+      HERMES_GID: "{{ hermes_user.gid }}"
       # Enable the supervised built-in dashboard (WebUI) and its auth gate
       HERMES_DASHBOARD: "1"
       HERMES_DASHBOARD_PORT: "{{ hermes_dashboard_port }}"
       # Public URL used for the OIDC redirect_uri ({public_url}/auth/callback)
-      HERMES_DASHBOARD_PUBLIC_URL: "https://{{ hermes_dashboard_hostname }}"
+      HERMES_DASHBOARD_PUBLIC_URL: "https://hermes-{{ hermes_user.slug }}.{{ app_domain_name }}"
     restart: always
     volumes:
-      - hermes-data:/opt/data
+      - hermes-data-{{ hermes_user.slug }}:/opt/data
     networks:
       network:
         aliases:
-          - hermes-agent
+          - hermes-{{ hermes_user.slug }}
       traefik_backend:
-  {% endif %}
+  {% endfor %}
 
   chromadb:
     labels:
@@ -490,24 +479,20 @@ volumes:
       type: none
       o: bind
       device: "{{ docker_volumes_path }}/chromadb"
-  hermes-data:
+  {% for hermes_user in hermes_users_provisioned %}
+  hermes-data-{{ hermes_user.slug }}:
     driver: local
     driver_opts:
       type: none
       o: bind
-      device: "{{ docker_volumes_path }}/hermes-data"
+      device: "{{ docker_volumes_path }}/hermes-data-{{ hermes_user.slug }}"
+  {% endfor %}
   nextcloud-mcp-data:
     driver: local
     driver_opts:
       type: none
       o: bind
       device: "{{ docker_volumes_path }}/nextcloud-mcp-data"
-  open-terminal:
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: "{{ docker_volumes_path }}/open-terminal"
   qdrant-data:
     driver: local
     driver_opts:

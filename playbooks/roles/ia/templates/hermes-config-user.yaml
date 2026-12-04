@@ -1,0 +1,69 @@
+# Hermes Agent configuration for ONE USER (rendered by Ansible into
+# {{ docker_volumes_path }}/hermes-data-<user>/config.yaml, i.e.
+# $HERMES_HOME/config.yaml of the hermes-<user> container).
+#
+# All model traffic goes through openai-gateway (nginx, OpenAI format):
+#   - chat completions: /v1/* -> ollama-metrics (metrics) -> Ollama native
+#                       /v1 OpenAI endpoint — no API key anywhere in the chain
+#   - TTS / STT:        /api/v1/audio/* -> speaches (OpenAI-compatible)
+# The dashboard (hermes-<user>.{{ app_domain_name }}) lets you tweak most of
+# this interactively; edits made in the dashboard or by the agent are
+# preserved (managed keys are deep-merged in, user keys are kept).
+
+model:
+  # Ollama model served by the IA stack; the server already runs with
+  # OLLAMA_CONTEXT_LENGTH >= 64000, which Hermes requires for tool use.
+  default: "{{ ia_ollama_agent_model }}"
+  provider: "custom"
+  base_url: "http://openai-gateway:8080/v1"
+
+# Speech: OpenAI-compatible TTS/STT via the gateway (speaches backend).
+# "not-needed" placeholder key: local OpenAI-compatible server, no auth.
+tts:
+  provider: "openai"
+  openai:
+    model: "{{ speaches_tts_model }}"
+    voice: "{{ speaches_tts_voice }}"
+    base_url: "http://openai-gateway:8080/api/v1"
+    api_key: "not-needed"
+
+stt:
+  enabled: true
+  provider: "openai"
+  language: "fr"
+  openai:
+    model: "{{ speaches_stt_model }}"
+    base_url: "http://openai-gateway:8080/api/v1"
+    api_key: "not-needed"
+
+# Dashboard is enabled via HERMES_DASHBOARD=1 / HERMES_DASHBOARD_PORT /
+# HERMES_DASHBOARD_PUBLIC_URL environment variables in docker-compose.
+# The self-hosted OIDC (Authentik) login is configured here, under
+# dashboard.oauth.self_hosted — env vars of the same name would override it.
+# Each user has a DEDICATED provider (hermes-<user>-oauth-provider) so a
+# token is only valid against their own dashboard.
+dashboard:
+  oauth:
+    self_hosted:
+      # Hermes appends /.well-known/openid-configuration to this issuer itself,
+      # so give the Authentik provider base, not the full discovery URL.
+      issuer: "https://auth.{{ app_domain_name }}/application/o/{{ hermes_user_oauth_slug }}"
+      client_id: "{{ hermes_user_oauth_client_id }}"
+      client_secret: "{{ hermes_user_oauth_client_secret }}"
+      scopes: "{{ hermes_dashboard_oidc_scopes }}"
+
+# Nextcloud MCP server (mcp.{{ app_domain_name }}/mcp) — added automatically
+# when the standalone backend is deployed. Auth is OAuth 2.1 (PKCE) with the
+# PUBLIC static client "hermes-client" (whitelisted in
+# nextcloud_mcp_allowed_clients, no secret, loopback redirects allowed), so
+# the one-time browser authorization is done from this user's dashboard
+# (MCP section) and the resulting tokens live in the user's own
+# HERMES_HOME (mcp-tokens/), isolated per user.
+{% if nextcloud_mcp_backend is defined and nextcloud_mcp_backend == 'standalone' %}
+mcp_servers:
+  nextcloud:
+    url: "https://mcp.{{ app_domain_name }}/mcp"
+    auth: oauth
+    oauth:
+      client_id: "{{ hermes_nextcloud_mcp_client_id }}"
+{% endif %}
