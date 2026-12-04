@@ -115,35 +115,6 @@
     msg: "hermes_users_provisioned: {{ hermes_users_provisioned | to_json }}"
   when: hermes_users | default([]) | length > 0
 
-- name: "Hermes - stat legacy shared data directory (one-shot migration source)"
-  become: "{{ not local_safe }}"
-  ansible.builtin.stat:
-    path: "{{ docker_volumes_path }}/hermes-data"
-  register: hermes_legacy_dir
-  when: hermes_users | default([]) | length > 0
-
-- name: "Hermes - stat first user data directory (pre-migration)"
-  become: "{{ not local_safe }}"
-  ansible.builtin.stat:
-    path: "{{ docker_volumes_path }}/hermes-data-{{ hermes_users_provisioned[0].slug }}"
-  register: hermes_first_user_dir
-  when: hermes_users | default([]) | length > 0
-
-- name: "Hermes - migrate legacy shared data to the first user"
-  # One-shot: the old shared HERMES_HOME is attached to the first provisioned
-  # user so no agent state is lost. Skipped once that user's dir exists
-  # (e.g. it already holds this user's data).
-  become: "{{ not local_safe }}"
-  ansible.builtin.command:
-    argv:
-      - mv
-      - "{{ docker_volumes_path }}/hermes-data"
-      - "{{ docker_volumes_path }}/hermes-data-{{ hermes_users_provisioned[0].slug }}"
-  when:
-    - hermes_users | default([]) | length > 0
-    - hermes_legacy_dir.stat.exists | default(false)
-    - not (hermes_first_user_dir.stat.exists | default(false))
-
 - name: "Hermes - create per-user data directories (owned by that user)"
   become: "{{ not local_safe }}"
   ansible.builtin.file:
@@ -417,54 +388,6 @@
   become: false
   when: authentik_api_token is defined
   block:
-    # --- Remove the legacy SHARED Hermes dashboard app/provider (pre per-user
-    # --- provisioning), best effort: must not block the run if absent.
-    - name: "Authentik - look up legacy shared Hermes dashboard app (slug: hermes-dashboard)"
-      ansible.builtin.uri:
-        url: "{{ authentik_api_base_url }}/api/v3/core/applications/?slug=hermes-dashboard"
-        method: GET
-        header:
-          Authorization: "Token {{ authentik_api_token }}"
-        status_code: [200, 404]
-        return_content: true
-      register: ia_legacy_hermes_app
-      failed_when: false
-      changed_when: false
-
-    - name: "Authentik - delete legacy shared Hermes dashboard app"
-      ansible.builtin.uri:
-        url: "{{ authentik_api_base_url }}/api/v3/core/applications/{{ ia_legacy_hermes_app.json.results[0].pk }}/"
-        method: DELETE
-        header:
-          Authorization: "Token {{ authentik_api_token }}"
-        status_code: [200, 204]
-      failed_when: false
-      changed_when: true
-      when: ia_legacy_hermes_app.json.results | default([]) | length > 0
-
-    - name: "Authentik - look up legacy shared Hermes dashboard provider"
-      ansible.builtin.uri:
-        url: "{{ authentik_api_base_url }}/api/v3/providers/oauth2/provider/?name=hermes-dashboard-oauth-provider"
-        method: GET
-        header:
-          Authorization: "Token {{ authentik_api_token }}"
-        status_code: [200, 404]
-        return_content: true
-      register: ia_legacy_hermes_provider
-      failed_when: false
-      changed_when: false
-
-    - name: "Authentik - delete legacy shared Hermes dashboard provider"
-      ansible.builtin.uri:
-        url: "{{ authentik_api_base_url }}/api/v3/providers/oauth2/provider/{{ ia_legacy_hermes_provider.json.results[0].pk }}/"
-        method: DELETE
-        header:
-          Authorization: "Token {{ authentik_api_token }}"
-        status_code: [200, 204]
-      failed_when: false
-      changed_when: true
-      when: ia_legacy_hermes_provider.json.results | default([]) | length > 0
-
     # One OIDC client per Hermes user: a token issued for alice's dashboard
     # cannot be presented to bob's dashboard (dedicated provider/app each).
     # Hermes providers use a 6-hour access token so the dashboard session
@@ -472,8 +395,10 @@
     # Each per-user app also carries a restrictive access policy:
     #  (a) an Authentik expression policy 'hermes-<slug>-access-policy' that
     #      allows only that Authentik user (or a superuser),
-    #  (b) bound by the shared authentik task file to BOTH the provider and
-    #      the application, so nobody else can log in to that dashboard.
+    #  (b) bound by the shared authentik task file to the application
+    #      (authentik 2026.x only accepts applications as binding targets —
+    #      providers are rejected), so nobody else can log in to that
+    #      dashboard.
     #  NOTE: no '#' comments inside the Jinja expression below (jinja forbids it).
     - name: "Authentik - build per-user Hermes OAuth app specs (one include-free set_fact per user)"
       # provider + app + owner-only policy
@@ -506,7 +431,7 @@
                  ),
                  policy=dict(
                    name='hermes-' ~ hermes_user.slug ~ '-access-policy',
-                   expression='return request.user.username == "' ~ hermes_user.username ~ '"',
+                   expression='return request.user.username == "' ~ hermes_user.username ~ '" or request.user.is_superuser',
                  ),
                ),
              ] }}
