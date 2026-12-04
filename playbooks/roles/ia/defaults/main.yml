@@ -47,24 +47,50 @@ ollama_metrics_request_duration_buckets:
 chromadb_image: "chromadb/chroma"
 chromadb_version: "latest"
 
-# Open Terminal
-open_terminal_image: "ghcr.io/open-webui/open-terminal"
-open_terminal_version: "main"
-
-# Hermes Agent — built-in web dashboard (WebUI) with self-hosted OIDC login
-# (Authentik). The dashboard fails closed on non-loopback bind unless an auth
-# provider is configured, so the OIDC client below is required.
+# Hermes Agent — ONE CONTAINER PER USER. There is intentionally no shared
+# multi-user mode anymore (no per-user isolation => no security): every entry
+# in hermes_users gets its own
+#   - service `hermes-<slug>` (dedicated HERMES_HOME, i.e. agent state)
+#   - data volume {{ docker_volumes_path }}/hermes-data-<slug>
+#   - dashboard at https://hermes-<slug>.{{ app_domain_name }}
+#   - dedicated Authentik OIDC provider `hermes-<slug>-oauth-provider`
+#   - restrictive Authentik access policy: only that Authentik user (or a
+#     superuser) can use the provider/app — other users cannot log in to
+#     the dashboard, even if they know the URL
+# (the shared open-terminal service was removed for the same reason).
+# The feature is simply ON/OFF by listing users: hermes_users: [] disables it.
+#
+# username = the EXACT Authentik username (e.g. j.smith — dots are fine,
+# it is only used for login identity and host UID/GID lookup).
+# Technical names use a SAFE SLUG derived from it (chars outside [a-z0-9-]
+# become '-': j.smith -> j-smith). An entry supports:
+#   - slug: explicit override of the derived slug
+#   - uid: / gid: REQUIRED. These numbers only own the per-user data
+#     directory and the container process — NO local account is needed on
+#     the host (none is created or looked up). Example:
+#       hermes_users:
+#         - username: p.smith
+#           uid: 21000
+#           gid: 21000
+#         - username: j.smith
+#           uid: 21001
+#           gid: 21001
+#     Any free numbers in 20000-39999 work; keep them STABLE across runs
+#     (the per-user data directory is owned by them).
+# Each user's config.yaml also gets the Nextcloud MCP server automatically
+# (mcp_servers.nextcloud -> https://mcp.{{ app_domain_name }}/mcp, auth: oauth
+# with the public client hermes_nextcloud_mcp_client_id) when
+# nextcloud_mcp_backend is 'standalone'. The one-time browser login is done
+# from the user's dashboard (MCP section); tokens stay in that user's home.
 # Docs: https://github.com/NousResearch/hermes-agent
-hermes_agent_enabled: true
 hermes_agent_image: "nousresearch/hermes-agent"
 hermes_agent_version: "latest"
 hermes_dashboard_port: 9119
-hermes_dashboard_hostname: "hermes.{{ app_domain_name }}"
-hermes_dashboard_oauth_provider_name: "hermes-dashboard-oauth-provider"
-hermes_dashboard_oauth_slug_name: "hermes-dashboard"
-hermes_dashboard_oauth_client_id: ""
-hermes_dashboard_oauth_client_secret: ""
 hermes_dashboard_oidc_scopes: "openid profile email"
+hermes_users:
+  - username: "{{ ansible_user | default('admin') }}"
+    uid: 21000
+    gid: 21000
 
 # Ollama embeddings configuration (separate instance for embeddings)
 ollama_embeddings_image: "{{ ollama_image }}"
@@ -167,7 +193,15 @@ nextcloud_mcp_image: "ghcr.io/cbcoutinho/nextcloud-mcp-server"
 nextcloud_mcp_version: "latest"
 nextcloud_mcp_oidc_client_id: ""
 nextcloud_mcp_oidc_client_secret: ""
+# MCP clients allowed to use the server (MCP OAuth, nextcloud-mcp-server):
+#   - nextcloud-std|<callback>: the pre-registered Nextcloud OIDC client (Open WebUI flow)
+#   - hermes_nextcloud_mcp_client_id: a PUBLIC static client (no secret,
+#     redirect http://localhost:*) used by the per-user Hermes agents. Hermes
+#     entries in config.yaml carry auth: oauth + oauth.client_id, so no DCR
+#     is needed and the loopback callback is accepted out of the box.
+hermes_nextcloud_mcp_client_id: "hermes-client"
 nextcloud_mcp_allowed_clients:
   - nextcloud-std|https://ia.{{ app_domain_name }}/oauth/clients/mcp:nextcloud-std/callback
+  - "{{ hermes_nextcloud_mcp_client_id }}"
 nextcloud_mcp_allowed_mgmt_client: "{{ nextcloud_mcp_oidc_client_id }}"
 nextcloud_mcp_encryption_seed: ""

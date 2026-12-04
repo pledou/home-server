@@ -305,6 +305,121 @@
     - oauth_app.app is defined
     - current_oauth_provider_name == oauth_app.provider.name
 
+# Optional restrictive access policy:
+# an expression policy, created once and bound to BOTH the provider and the
+# app, so only the owning Authentik user can authenticate against / launch
+# this dashboard's OIDC client.
+- name: "Lookup existing access policy: {{ oauth_app.policy.name | default('n/a') }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/policies/expression/?name={{ oauth_app.policy.name | urlencode }}"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+    validate_certs: true
+    status_code: [200, 404]
+  register: access_policy_lookup
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+
+- name: "Create access policy: {{ oauth_app.policy.name | default('n/a') }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/policies/expression/"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      name: "{{ oauth_app.policy.name }}"
+      expression: "{{ oauth_app.policy.expression }}"
+      description: "Managed by Ansible — owner-only access for {{ oauth_app.provider.name }}"
+    status_code: [201, 400]
+  register: access_policy_result
+  failed_when:
+    - access_policy_result.status == 400
+    - "'already exists' not in (access_policy_result.json | string | lower)"
+  changed_when: access_policy_result.status == 201
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+    - access_policy_lookup.json.results | default([]) | length == 0
+
+- name: "Set access policy PK (existing): {{ oauth_app.policy.name | default('n/a') }}"
+  ansible.builtin.set_fact:
+    access_policy_pk: "{{ access_policy_lookup.json.results[0].pk }}"
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+    - access_policy_lookup.json.results | default([]) | length > 0
+
+- name: "Set access policy PK (created): {{ oauth_app.policy.name | default('n/a') }}"
+  ansible.builtin.set_fact:
+    access_policy_pk: "{{ access_policy_result.json.pk }}"
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+    - access_policy_lookup.json.results | default([]) | length == 0
+
+- name: "Bind access policy to provider: {{ oauth_app.provider.name }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/policies/bindings/"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      target: "{{ oauth_provider_pk }}"
+      policy: "{{ access_policy_pk }}"
+    status_code: [201, 400]
+  register: access_policy_provider_binding
+  failed_when:
+    - access_policy_provider_binding.status == 400
+    - "'already exists' not in (access_policy_provider_binding.json | string | lower)"
+  changed_when: access_policy_provider_binding.status == 201
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+    - access_policy_pk is defined
+    - oauth_provider_pk is defined
+
+- name: "Lookup application PK for policy binding: {{ oauth_app.app.slug | default('n/a') }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/core/applications/?slug={{ oauth_app.app.slug | urlencode }}"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+    validate_certs: true
+    status_code: [200, 404]
+  register: access_app_lookup
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+
+- name: "Bind access policy to application: {{ oauth_app.app.name | default('n/a') }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/policies/bindings/"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      target: "{{ access_app_lookup.json.results[0].pk }}"
+      policy: "{{ access_policy_pk }}"
+    status_code: [201, 400]
+  register: access_policy_app_binding
+  failed_when:
+    - access_policy_app_binding.status == 400
+    - "'already exists' not in (access_policy_app_binding.json | string | lower)"
+  changed_when: access_policy_app_binding.status == 201
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+    - access_policy_pk is defined
+    - access_app_lookup.json.results | default([]) | length > 0
+
 - name: "Display OAuth provider details: {{ oauth_app.provider.name }}"
   ansible.builtin.debug:
     msg:

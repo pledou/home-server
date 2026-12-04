@@ -425,6 +425,23 @@ Nextcloud MCP server, manages its OIDC credentials and token-encryption key,
 and persists its data. The Nextcloud role continues to select and configure
 the corresponding Nextcloud ExApp backend.
 
+Hermes agents connect to it automatically: when the standalone backend is
+deployed, every user's `config.yaml` gets
+
+```yaml
+mcp_servers:
+  nextcloud:
+    url: "https://mcp.<app_domain>/mcp"
+    auth: oauth
+    oauth:
+      client_id: "hermes-client"   # hermes_nextcloud_mcp_client_id
+```
+
+`hermes-client` is a public static client (no secret, loopback redirects)
+already whitelisted in `nextcloud_mcp_allowed_clients`. The one-time browser
+authorization is done from the user's dashboard (MCP section) and the tokens
+are stored in that user's `HERMES_HOME` (`mcp-tokens/`), isolated per user.
+
 Reference:
 - Open WebUI Admin → Tools → MCP Servers
 
