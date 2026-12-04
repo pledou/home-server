@@ -361,30 +361,36 @@
     - oauth_app.policy is defined
     - access_policy_lookup.json.results | default([]) | length == 0
 
-- name: "Bind access policy to provider: {{ oauth_app.provider.name }}"
+- name: "Sync access policy expression: {{ oauth_app.policy.name | default('n/a') }}"
+  # If a policy with the same name already exists but its expression differs
+  # (e.g. changed in the playbook), update it in place instead of creating a
+  # duplicate. Skipped when the stored expression already matches.
   ansible.builtin.uri:
-    url: "{{ authentik_api_base_url }}/api/v3/policies/bindings/"
-    method: POST
+    url: "{{ authentik_api_base_url }}/api/v3/policies/expression/{{ access_policy_pk }}/"
+    method: PATCH
     headers:
       Authorization: "Bearer {{ authentik_api_token }}"
       Content-Type: "application/json"
     body_format: json
     body:
-      target: "{{ oauth_provider_pk }}"
-      policy: "{{ access_policy_pk }}"
-    status_code: [201, 400]
-  register: access_policy_provider_binding
-  failed_when:
-    - access_policy_provider_binding.status == 400
-    - "'already exists' not in (access_policy_provider_binding.json | string | lower)"
-  changed_when: access_policy_provider_binding.status == 201
+      expression: "{{ oauth_app.policy.expression }}"
+    status_code: [200]
+  register: access_policy_sync
+  changed_when: true
   when:
     - authentik_api_token is defined
     - oauth_app.policy is defined
     - access_policy_pk is defined
-    - oauth_provider_pk is defined
+    - access_policy_lookup.json.results | default([]) | length > 0
+    - (access_policy_lookup.json.results[0].expression | default('')) != oauth_app.policy.expression
 
 - name: "Lookup application PK for policy binding: {{ oauth_app.app.slug | default('n/a') }}"
+  # In authentik 2026.x, policies can only be bound to a PolicyBindingModel —
+  # the Application (its pk is the binding UUID). Providers are NOT valid
+  # binding targets anymore (the API rejects them), so the policy is bound
+  # to the application only. That is exactly how the authentik UI restricts
+  # an app: the policy is evaluated when the app's login flow is started,
+  # which covers the OIDC /authorize request.
   ansible.builtin.uri:
     url: "{{ authentik_api_base_url }}/api/v3/core/applications/?slug={{ oauth_app.app.slug | urlencode }}"
     method: GET
@@ -408,6 +414,7 @@
     body:
       target: "{{ access_app_lookup.json.results[0].pk }}"
       policy: "{{ access_policy_pk }}"
+      order: 0
     status_code: [201, 400]
   register: access_policy_app_binding
   failed_when:
