@@ -6,9 +6,9 @@
 #   - chat completions: /v1/* -> ollama-metrics (metrics) -> Ollama native
 #                       /v1 OpenAI endpoint — no API key anywhere in the chain
 #   - TTS / STT:        /api/v1/audio/* -> speaches (OpenAI-compatible)
-# The dashboard (hermes-<user>.{{ app_domain_name }}) lets you tweak most of
-# this interactively; edits made in the dashboard or by the agent are
-# preserved (managed keys are deep-merged in, user keys are kept).
+# The webapp (hermes-<slug>.{{ app_domain_name }}) is the primary web
+# surface; edits made in it or by the agent are preserved (managed keys are
+# deep-merged in, user keys are kept).
 
 model:
   # Ollama model served by the IA stack; the server already runs with
@@ -36,12 +36,22 @@ stt:
     base_url: "http://openai-gateway:8080/api/v1"
     api_key: "not-needed"
 
-# Dashboard is enabled via HERMES_DASHBOARD=1 / HERMES_DASHBOARD_PORT /
-# HERMES_DASHBOARD_PUBLIC_URL environment variables in docker-compose.
-# The self-hosted OIDC (Authentik) login is configured here, under
-# dashboard.oauth.self_hosted — env vars of the same name would override it.
-# Each user has a DEDICATED provider (hermes-<user>-oauth-provider) so a
-# token is only valid against their own dashboard.
+# Webapp (browser version of Hermes Desktop) — primary web surface, served
+# by the gateway's own HTTP listener. It takes over the old shared
+# dashboard's bind (0.0.0.0:9119) and serves per user at
+# https://hermes-\u003cslug\u003e.\u003capp_domain\u003e. Sign-in is the same per-user
+# self-hosted OIDC client as below (dashboard.oauth.self_hosted); the
+# redirect URI is {public_url}/auth/callback — registered in the per-user
+# Authentik app.
+webapp:
+  enabled: {{ hermes_webapp_enabled | default(true) | bool }}
+  host: "{{ hermes_webapp_host | default('0.0.0.0') }}"
+  port: {{ hermes_webapp_port | default(9119) }}
+  public_url: "https://hermes-{{ hermes_user.slug }}.{{ app_domain_name }}"
+
+# Self-hosted OIDC (Authentik) sign-in used by the webapp. Each user has a
+# DEDICATED provider (hermes-<user>-oauth-provider) so a token is only valid
+# against their own instance.
 dashboard:
   oauth:
     self_hosted:
@@ -56,10 +66,12 @@ dashboard:
 # when the standalone backend is deployed. Auth is OAuth 2.1 (PKCE) with the
 # PUBLIC static client "hermes-client" (whitelisted in
 # nextcloud_mcp_allowed_clients, no secret, loopback redirects allowed), so
-# the one-time browser authorization is done from this user's dashboard
-# (MCP section) and the resulting tokens live in the user's own
-# HERMES_HOME (mcp-tokens/), isolated per user.
-{% if nextcloud_mcp_backend is defined and nextcloud_mcp_backend == 'standalone' %}
+# the one-time browser authorization is done from this user's webapp (MCP
+# section) or, failing that, with
+# `docker compose exec hermes-<slug> hermes mcp auth nextcloud`, and the
+# resulting tokens live in the user's own HERMES_HOME (mcp-tokens/), isolated
+# per user and persistent.
+{% if nextcloud_mcp_backend | default('') == 'standalone' %}
 mcp_servers:
   nextcloud:
     url: "https://mcp.{{ app_domain_name }}/mcp"

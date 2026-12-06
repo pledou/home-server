@@ -52,22 +52,31 @@ chromadb_version: "latest"
 # in hermes_users gets its own
 #   - service `hermes-<slug>` (dedicated HERMES_HOME, i.e. agent state)
 #   - data volume {{ docker_volumes_path }}/hermes-data-<slug>
-#   - dashboard at https://hermes-<slug>.{{ app_domain_name }}
+#   - the WEBAPP (browser version of Hermes Desktop) at
+#     https://hermes-<slug>.{{ app_domain_name }}
 #   - dedicated Authentik OIDC provider `hermes-<slug>-oauth-provider`
 #   - restrictive Authentik access policy: only that Authentik user (or a
-#     superuser) can use the provider/app — other users cannot log in to
-#     the dashboard, even if they know the URL
-# (the shared open-terminal service was removed for the same reason).
+#     superuser) can sign in — other users cannot log in, even if they know
+#     the URL
+# (the shared open-terminal service and the legacy shared dashboard were
+# removed for the same reason).
 # The feature is simply ON/OFF by listing users: hermes_users: [] disables it.
 #
+# The webapp is THE web surface (it replaced the old dashboard): it takes
+# over the old dashboard's bind (0.0.0.0:9119). Sign-in is the per-user
+# self-hosted OIDC client (config.yaml dashboard.oauth.self_hosted) with
+# redirect URI https://hermes-\u003cslug\u003e.\u003capp_domain\u003e/auth/callback
+# (registered in the per-user Authentik app).
+#
 # username = the EXACT Authentik username (e.g. j.smith — dots are fine,
-# it is only used for login identity and host UID/GID lookup).
+# it is only used for login identity and the access policy).
 # Technical names use a SAFE SLUG derived from it (chars outside [a-z0-9-]
 # become '-': j.smith -> j-smith). An entry supports:
 #   - slug: explicit override of the derived slug
 #   - uid: / gid: REQUIRED. These numbers only own the per-user data
 #     directory and the container process — NO local account is needed on
-#     the host (none is created or looked up). Example:
+#     the host (none is created or looked up)
+#     Example:
 #       hermes_users:
 #         - username: p.smith
 #           uid: 21000
@@ -81,11 +90,17 @@ chromadb_version: "latest"
 # (mcp_servers.nextcloud -> https://mcp.{{ app_domain_name }}/mcp, auth: oauth
 # with the public client hermes_nextcloud_mcp_client_id) when
 # nextcloud_mcp_backend is 'standalone'. The one-time browser login is done
-# from the user's dashboard (MCP section); tokens stay in that user's home.
+# from the user's webapp (MCP section) or, failing that, with
+# `docker compose exec hermes-<slug> hermes mcp auth nextcloud`; the tokens
+# then live in that user's home (mcp-tokens/) and persist.
 # Docs: https://github.com/NousResearch/hermes-agent
 hermes_agent_image: "nousresearch/hermes-agent"
 hermes_agent_version: "latest"
-hermes_dashboard_port: 9119
+# Webapp (browser Hermes Desktop) — the web surface, takes over the old
+# shared dashboard's port (9119) and, per user, its public URL.
+hermes_webapp_enabled: true
+hermes_webapp_host: "0.0.0.0"
+hermes_webapp_port: 9119
 hermes_dashboard_oidc_scopes: "openid profile email"
 hermes_users:
   - username: "{{ ansible_user | default('admin') }}"
@@ -166,8 +181,11 @@ ollama_kv_cache_type: ""
 # style models only need a few thousand tokens).
 ollama_embeddings_context_length: 8192
 
-ollama_detected_vcpus: "{{ ansible_facts.processor_vcpus | default(ansible_processor_vcpus) | default(2) | int }}"
-ollama_detected_mem_mb: "{{ ansible_facts.memtotal_mb | default(ansible_memtotal_mb) | default(8192) | int }}"
+# Modern fact access only (ansible_facts.*) — the legacy top-level fact
+# vars (ansible_processor_vcpus, ansible_memtotal_mb) trigger the
+# INJECT_FACTS_AS_VARS deprecation warning.
+ollama_detected_vcpus: "{{ (ansible_facts | default({})).processor_vcpus | default(2) | int }}"
+ollama_detected_mem_mb: "{{ (ansible_facts | default({})).memtotal_mb | default(8192) | int }}"
 
 ollama_cpu_limit_raw: "{{ (ollama_detected_vcpus | float) - (ollama_reserved_cpus | float) }}"
 ollama_cpu_limit: >-

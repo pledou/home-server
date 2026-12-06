@@ -28,10 +28,10 @@
 # OIDC client.
 # Technical names (container, volume, dashboard hostname, OIDC provider/app)
 # use a SAFE SLUG derived from the Authentik username: every char outside
-# [a-z0-9-] becomes '-' (p.leduc -> p-leduc). An explicit slug: key in the
+# [a-z0-9-] becomes '-' (j.smith -> j-smith). An explicit slug: key in the
 # entry overrides the derivation. The REAL username is kept as-is for the
 # Authentik access policy (who is allowed to log in to that dashboard).
-- name: "Hermes - compute safe slugs (p.leduc -> p-leduc; overridable with slug: key)"
+- name: "Hermes - compute safe slugs (j.smith -> j-smith; overridable with slug: key)"
   ansible.builtin.set_fact:
     hermes_users_provisioned: >-
       {{ (hermes_users_provisioned | default([])) + [
@@ -58,7 +58,7 @@
   loop_control:
     loop_var: hermes_user
 
-- name: "Hermes - check slugs are unique (p.leduc and p-leduc would collide)"
+- name: "Hermes - check slugs are unique (j.smith and j-smith would collide)"
   ansible.builtin.assert:
     that:
       - (hermes_users_provisioned | map(attribute='slug') | list | length)
@@ -75,10 +75,8 @@
   # message names the offending user.
   ansible.builtin.assert:
     that:
-      - hermes_user.uid is defined
-      - hermes_user.uid is not none
-      - hermes_user.gid is defined
-      - hermes_user.gid is not none
+      - (hermes_user.uid | default(none)) is not none
+      - (hermes_user.gid | default(none)) is not none
     fail_msg: >-
       hermes_users entry '{{ hermes_user.username }}' is missing uid: and/or gid:.
       These numbers are REQUIRED (no local account is required or created —
@@ -188,7 +186,7 @@
   when:
     - nextcloud_mcp_backend == 'standalone'
     - nextcloud_mcp_oidc_client_id | length == 0
-    - ia_nextcloud_mcp_oidc_create_result.stdout is defined
+    - (ia_nextcloud_mcp_oidc_create_result.stdout | default(none)) is not none
 
 - name: Retrive secret
   ansible.builtin.include_tasks: "retrieve_password.yml"
@@ -386,7 +384,7 @@
 - name: Configure Authentik OAuth applications for IA
   # delegate_to: localhost
   become: false
-  when: authentik_api_token is defined
+  when: (authentik_api_token | default('')) | length > 0
   block:
     # One OIDC client per Hermes user: a token issued for alice's dashboard
     # cannot be presented to bob's dashboard (dedicated provider/app each).
@@ -408,10 +406,7 @@
                dict(
                  provider=dict(
                    name='hermes-' ~ hermes_user.slug ~ '-oauth-provider',
-                   redirect_uris=[dict(
-                     url='https://hermes-' ~ hermes_user.slug ~ '.' ~ app_domain_name ~ '/auth/callback',
-                     matching_mode='strict',
-                   )],
+                   redirect_uris=[dict(url='https://hermes-' ~ hermes_user.slug ~ '.' ~ app_domain_name ~ '/auth/callback', matching_mode='strict')],
                    client_type='confidential',
                    sub_mode='user_email',
                    include_claims_in_id_token=true,
@@ -466,7 +461,7 @@
             meta_publisher: "IA Services"
 
     - name: Configure Authentik OAuth provider and applications (WebUI + per-user Hermes dashboards)
-      when: authentik_api_token is defined
+      when: (authentik_api_token | default('')) | length > 0
       ansible.builtin.include_tasks: "tasks/authentik_common.yml"
       vars:
         oauth_apps: "{{ ia_oauth_apps }}"
@@ -483,8 +478,7 @@
         state: directory
         mode: '0700'
       when:
-        - webui_oauth_client_id is defined
-        - webui_oauth_client_id | length > 0
+        - (webui_oauth_client_id | default('')) | length > 0
 
     - name: Write OAuth client ID secret file
       become: true
@@ -493,8 +487,7 @@
         dest: "{{ docker_volumes_path }}/secrets/webui_oauth_client_id"
         mode: '0600'
       when:
-        - webui_oauth_client_id is defined
-        - webui_oauth_client_id | length > 0
+        - (webui_oauth_client_id | default('')) | length > 0
 
     - name: Write OAuth client secret file
       become: true
@@ -503,8 +496,7 @@
         dest: "{{ docker_volumes_path }}/secrets/webui_oauth_client_secret"
         mode: '0600'
       when:
-        - webui_oauth_client_secret is defined
-        - webui_oauth_client_secret | length > 0
+        - (webui_oauth_client_secret | default('')) | length > 0
 
 # Hermes config.yaml (per user): the playbook owns the "managed sections"
 # (model endpoint, TTS/STT, dashboard OIDC). For EACH user in
@@ -555,6 +547,11 @@
     build: "always"
     state: present
     project_src: "{{ stacks_base_path }}/ia"
+    # Remove containers that are no longer part of the compose project —
+    # in particular the legacy shared `hermes-agent` container (replaced by
+    # the per-user hermes-<slug> webapp). Its data directory stays on disk
+    # (up, unlike down, does not remove volumes) so nothing is lost.
+    remove_orphans: true
 
 - name: "Hermes: restart agents whose config changed (one per user)"
   # The gateway reads config.yaml at boot; a plain config change does not
@@ -714,7 +711,7 @@
     speaches_installed_model_ids: >-
       {{
         ((speaches_local_models.json.data | default([])) | map(attribute='id') | list)
-        if ((speaches_local_models.status | int) == 200 and (speaches_local_models.json is defined))
+        if ((speaches_local_models.status | int) == 200 and ((speaches_local_models.json | default(none)) is not none))
         else []
       }}
 
