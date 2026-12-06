@@ -29,7 +29,7 @@
       created by the Authentik block from provider
       'hermes-{{ hermes_user.slug }}-oauth-provider').
       Check the authentik_api_token / authentik role ran successfully.
-  when: authentik_api_token is defined
+  when: (authentik_api_token | default('')) | length > 0
 
 # The playbook owns the "managed sections" (model endpoint, TTS/STT,
 # dashboard OIDC). On every run they are rendered from the template and

@@ -54,7 +54,7 @@ services:
       AUDIO_STT_OPENAI_API_KEY: "openai-api-key"
       AUDIO_STT_MODEL: "{{ speaches_stt_model }}"
       ENABLE_ADMIN_EXPORT: False
-      {% if IA_openai_api_key is defined and IA_openai_api_key != "" %}
+      {% if IA_openai_api_key | default('') != '' %}
       OPENAI_API_BASE_URLS: "{{ IA_openai_api_url }}"
       OPENAI_API_KEYS: "{{ IA_openai_api_key }}"
       {% endif %}
@@ -337,15 +337,17 @@ services:
       - traefik.http.routers.ia-hermes-{{ hermes_user.slug }}-https.entrypoints=https
       - traefik.http.routers.ia-hermes-{{ hermes_user.slug }}-https.tls=true
       - traefik.http.routers.ia-hermes-{{ hermes_user.slug }}-https.tls.certresolver=le
-      - traefik.http.services.ia-hermes-{{ hermes_user.slug }}.loadbalancer.server.port={{ hermes_dashboard_port }}
+      - traefik.http.services.ia-hermes-{{ hermes_user.slug }}.loadbalancer.server.port={{ hermes_webapp_port }}
     image: "{{ hermes_agent_image }}:{{ hermes_agent_version }}"
     # The container's main program is the long-running gateway (headless, no
     # TTY needed). With NO command the image defaults to the interactive REPL,
     # which exits immediately without a TTY and takes the container down with
-    # it (restart loop). The dashboard runs as a separate s6 service and reads
-    # its OIDC credentials from $HERMES_HOME/config.yaml
-    # (hermes-data-<user>/config.yaml, provisioned per user by Ansible under
-    # dashboard.oauth.self_hosted) — no env vars needed.
+    # it (restart loop). The gateway's own HTTP listener serves the WEBAPP
+    # (browser Hermes Desktop) on 0.0.0.0:{{ hermes_webapp_port }} — bind,
+    # port and public_url are managed in $HERMES_HOME/config.yaml under
+    # webapp: (hermes-data-<user>/config.yaml, provisioned per user by
+    # Ansible). Webapp sign-in uses the per-user self-hosted OIDC client from
+    # the same config.yaml (dashboard.oauth.self_hosted) — no env vars needed.
     command: hermes gateway run
     environment:
       # Remap the container's hermes user to this user's host UID/GID so the
@@ -354,11 +356,6 @@ services:
       # read-only fixes).
       HERMES_UID: "{{ hermes_user.uid }}"
       HERMES_GID: "{{ hermes_user.gid }}"
-      # Enable the supervised built-in dashboard (WebUI) and its auth gate
-      HERMES_DASHBOARD: "1"
-      HERMES_DASHBOARD_PORT: "{{ hermes_dashboard_port }}"
-      # Public URL used for the OIDC redirect_uri ({public_url}/auth/callback)
-      HERMES_DASHBOARD_PUBLIC_URL: "https://hermes-{{ hermes_user.slug }}.{{ app_domain_name }}"
     restart: always
     volumes:
       - hermes-data-{{ hermes_user.slug }}:/opt/data

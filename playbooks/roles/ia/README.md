@@ -439,8 +439,27 @@ mcp_servers:
 
 `hermes-client` is a public static client (no secret, loopback redirects)
 already whitelisted in `nextcloud_mcp_allowed_clients`. The one-time browser
-authorization is done from the user's dashboard (MCP section) and the tokens
+authorization is done from the user's webapp (MCP section) or with
+`docker compose exec hermes-<slug> hermes mcp auth nextcloud`, and the tokens
 are stored in that user's `HERMES_HOME` (`mcp-tokens/`), isolated per user.
+
+## Hermes Agent (per-user webapp)
+
+One container per `hermes_users` entry (`hermes-<slug>`), each with a
+dedicated `HERMES_HOME` (`{{ docker_volumes_path }}/hermes-data-<slug>`), a
+dedicated Authentik OIDC client and a restrictive access policy (only that
+Authentik user, or a superuser, can sign in).
+
+The **webapp** (browser version of Hermes Desktop) is THE web surface — it
+replaced the legacy shared dashboard. It binds `0.0.0.0:9119`
+(the old dashboard's port) and serves, per user:
+
+- `https://hermes-<slug>.<app_domain>`
+
+Sign-in is per-user self-hosted OIDC (Authentik); the redirect URI is
+`https://hermes-\u003cslug\u003e.\u003capp_domain\u003e/auth/callback` and is registered in the per-user
+Authentik app. After the switchover everyone signs in again once (the webapp
+keeps its session token in the user's home).
 
 Reference:
 - Open WebUI Admin → Tools → MCP Servers

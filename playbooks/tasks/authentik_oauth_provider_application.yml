@@ -417,9 +417,14 @@
       order: 0
     status_code: [201, 400]
   register: access_policy_app_binding
+  # Idempotency: the binding is static once created. On re-run the POST
+  # returns 400 — Authentik 2026.x wording is "The fields policy, target,
+  # order must make a unique set.", older versions said "already exists".
+  # Both mean "already bound" -> treat as ok.
   failed_when:
     - access_policy_app_binding.status == 400
     - "'already exists' not in (access_policy_app_binding.json | string | lower)"
+    - "'must make a unique set' not in (access_policy_app_binding.json | string | lower)"
   changed_when: access_policy_app_binding.status == 201
   when:
     - authentik_api_token is defined
