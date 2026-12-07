@@ -4,7 +4,7 @@
 prometheus_image: "prom/prometheus"
 prometheus_version: "v3"
 alertmanager_image: "prom/alertmanager"
-alertmanager_version: "v0.35.0"
+alertmanager_version: "v0.35.1"
 node_exporter_image: "quay.io/prometheus/node-exporter"
 node_exporter_version: "v1"
 grafana_image: "grafana/grafana"
