@@ -21,6 +21,110 @@
     - chromadb
     - qdrant-data
 
+# --- Hermes Agent: per-user provisioning -------------------------------------
+# The shared single-agent mode (and open-terminal) are gone on purpose: no
+# per-user provisioning = no security. Every username in hermes_users gets
+# its own container, HERMES_HOME volume, UID/GID, dashboard hostname and
+# OIDC client.
+# Technical names (container, volume, dashboard hostname, OIDC provider/app)
+# use a SAFE SLUG derived from the Authentik username: every char outside
+# [a-z0-9-] becomes '-' (j.smith -> j-smith). An explicit slug: key in the
+# entry overrides the derivation. The REAL username is kept as-is for the
+# Authentik access policy (who is allowed to log in to that dashboard).
+- name: "Hermes - compute safe slugs (j.smith -> j-smith; overridable with slug: key)"
+  ansible.builtin.set_fact:
+    hermes_users_provisioned: >-
+      {{ (hermes_users_provisioned | default([])) + [
+           dict(username=hermes_user.username,
+                slug=hermes_user.slug | default(hermes_user.username | regex_replace('[^a-z0-9-]', '-')),
+                uid=hermes_user.uid | default(None),
+                gid=hermes_user.gid | default(None))
+         ] }}
+  loop: "{{ hermes_users | default([]) }}"
+  loop_control:
+    loop_var: hermes_user
+  when: hermes_users | default([]) | length > 0
+
+- name: "Hermes - validate slugs (they become service/volume/hostname/OIDC names)"
+  ansible.builtin.assert:
+    that:
+      - hermes_user.slug is match('^[a-z][a-z0-9-]*$')
+    fail_msg: >-
+      hermes_users username '{{ hermes_user.username }}' yields invalid slug
+      '{{ hermes_user.slug }}'. Slugs must match [a-z][a-z0-9-]* (they become
+      the container, volume, dashboard hostname and OIDC provider names).
+      Add an explicit 'slug:' key to the entry to override the derivation.
+  loop: "{{ hermes_users_provisioned }}"
+  loop_control:
+    loop_var: hermes_user
+
+- name: "Hermes - check slugs are unique (j.smith and j-smith would collide)"
+  ansible.builtin.assert:
+    that:
+      - (hermes_users_provisioned | map(attribute='slug') | list | length)
+        == (hermes_users_provisioned | map(attribute='slug') | list | unique | list | length)
+    fail_msg: >-
+      Two hermes_users entries map to the same slug. Add explicit 'slug:' keys
+      to disambiguate them.
+  when: hermes_users | default([]) | length > 0
+
+- name: "Hermes - require explicit uid/gid in every entry (no local account needed)"
+  # uid/gid are REQUIRED in each entry: they only own the per-user data
+  # directory and the container process — no local user/group is created
+  # or looked up on the host. The assert loops per entry so the failure
+  # message names the offending user.
+  ansible.builtin.assert:
+    that:
+      - (hermes_user.uid | default(none)) is not none
+      - (hermes_user.gid | default(none)) is not none
+    fail_msg: >-
+      hermes_users entry '{{ hermes_user.username }}' is missing uid: and/or gid:.
+      These numbers are REQUIRED (no local account is required or created —
+      they only own the per-user data directory and the container process), e.g.:
+
+        hermes_users:
+          - username: p.smith
+            uid: 21000
+            gid: 21000
+          - username: j.smith
+            uid: 21001
+            gid: 21001
+
+      Any free numbers in 20000-39999 work; keep them stable across runs
+      (the per-user data directory is owned by them).
+  loop: "{{ hermes_users_provisioned | default([]) }}"
+  loop_control:
+    loop_var: hermes_user
+  when: hermes_users | default([]) | length > 0
+
+- name: "Hermes - check allocated UIDs are unique (two users on one UID would share file ownership)"
+  ansible.builtin.assert:
+    that:
+      - (hermes_users_provisioned | map(attribute='uid') | list | length)
+        == (hermes_users_provisioned | map(attribute='uid') | list | unique | list | length)
+    fail_msg: >-
+      Two hermes_users resolve to the same UID (sharing one UID means sharing
+      file ownership, which defeats the per-user isolation). Pin different
+      explicit uid:/gid: values in hermes_users for them.
+  when: hermes_users | default([]) | length > 0
+
+- name: "Hermes - final mapping (username -> slug -> uid/gid)"
+  ansible.builtin.debug:
+    msg: "hermes_users_provisioned: {{ hermes_users_provisioned | to_json }}"
+  when: hermes_users | default([]) | length > 0
+
+- name: "Hermes - create per-user data directories (owned by that user)"
+  become: "{{ not local_safe }}"
+  ansible.builtin.file:
+    path: "{{ docker_volumes_path }}/hermes-data-{{ hermes_user.slug }}"
+    state: directory
+    owner: "{{ hermes_user.uid }}"
+    group: "{{ hermes_user.gid }}"
+    mode: u=rwx,g=o=rx
+  loop: "{{ hermes_users_provisioned }}"
+  loop_control:
+    loop_var: hermes_user
+  when: hermes_users | default([]) | length > 0
 
 - name: Check if Nextcloud MCP OIDC secrets already exist
   become: "{{ not local_safe }}"
@@ -82,7 +186,7 @@
   when:
     - nextcloud_mcp_backend == 'standalone'
     - nextcloud_mcp_oidc_client_id | length == 0
-    - ia_nextcloud_mcp_oidc_create_result.stdout is defined
+    - (ia_nextcloud_mcp_oidc_create_result.stdout | default(none)) is not none
 
 - name: Retrive secret
   ansible.builtin.include_tasks: "retrieve_password.yml"
@@ -280,42 +384,92 @@
 - name: Configure Authentik OAuth applications for IA
   # delegate_to: localhost
   become: false
-  when: authentik_api_token is defined
+  when: (authentik_api_token | default('')) | length > 0
   block:
-    - name: Configure Authentik OAuth provider and application for IA WebUI
-      when: authentik_api_token is defined
+    # One OIDC client per Hermes user: a token issued for alice's dashboard
+    # cannot be presented to bob's dashboard (dedicated provider/app each).
+    # Hermes providers use a 6-hour access token so the dashboard session
+    # persists across the whole workday (no repeated SSO popups).
+    # Each per-user app also carries a restrictive access policy:
+    #  (a) an Authentik expression policy 'hermes-<slug>-access-policy' that
+    #      allows only that Authentik user (or a superuser),
+    #  (b) bound by the shared authentik task file to the application
+    #      (authentik 2026.x only accepts applications as binding targets —
+    #      providers are rejected), so nobody else can log in to that
+    #      dashboard.
+    #  NOTE: no '#' comments inside the Jinja expression below (jinja forbids it).
+    - name: "Authentik - build per-user Hermes OAuth app specs (one include-free set_fact per user)"
+      # provider + app + owner-only policy
+      ansible.builtin.set_fact:
+        ia_hermes_oauth_apps: >-
+          {{ (ia_hermes_oauth_apps | default([])) + [
+               dict(
+                 provider=dict(
+                   name='hermes-' ~ hermes_user.slug ~ '-oauth-provider',
+                   redirect_uris=[dict(url='https://hermes-' ~ hermes_user.slug ~ '.' ~ app_domain_name ~ '/auth/callback', matching_mode='strict')],
+                   client_type='confidential',
+                   sub_mode='user_email',
+                   include_claims_in_id_token=true,
+                   issuer_mode='per_provider',
+                   access_code_validity='minutes=1',
+                   access_token_validity='hours=6',
+                   refresh_token_validity='days=30',
+                   scopes=hermes_dashboard_oidc_scopes,
+                 ),
+                 app=dict(
+                   name='Hermes ' ~ hermes_user.username,
+                   slug='hermes-' ~ hermes_user.slug,
+                   open_in_new_tab=true,
+                   meta_launch_url='https://hermes-' ~ hermes_user.slug ~ '.' ~ app_domain_name,
+                   meta_description='Hermes Agent dashboard (per-user: ' ~ hermes_user.username ~ ')',
+                   meta_publisher='IA Services',
+                 ),
+                 policy=dict(
+                   name='hermes-' ~ hermes_user.slug ~ '-access-policy',
+                   expression='return request.user.username == "' ~ hermes_user.username ~ '" or request.user.is_superuser',
+                 ),
+               ),
+             ] }}
+      loop: "{{ hermes_users_provisioned | default([]) }}"
+      loop_control:
+        loop_var: hermes_user
+
+    - name: "Authentik - build OAuth apps list (WebUI + per-user Hermes apps)"
+      ansible.builtin.set_fact:
+        ia_oauth_apps: "{{ [webui_oauth_app] + (ia_hermes_oauth_apps | default([])) }}"
+      vars:
+        webui_oauth_app:
+          provider:
+            name: "webui-oauth-provider"
+            redirect_uris:
+              - url: "https://ia.{{ app_domain_name }}/oauth/oidc/callback"
+                matching_mode: "strict"
+            client_type: "confidential"
+            sub_mode: "user_email"
+            include_claims_in_id_token: true
+            issuer_mode: "per_provider"
+            access_code_validity: "minutes=1"
+            access_token_validity: "minutes=10"
+            refresh_token_validity: "days=30"
+            scopes: "openid profile email"
+          app:
+            name: "WebUI"
+            slug: "{{ webui_oauth_slug_name }}"
+            open_in_new_tab: true
+            meta_launch_url: "https://ia.{{ app_domain_name }}"
+            meta_description: "AI WebUI for speech and language processing"
+            meta_publisher: "IA Services"
+
+    - name: Configure Authentik OAuth provider and applications (WebUI + per-user Hermes dashboards)
+      when: (authentik_api_token | default('')) | length > 0
       ansible.builtin.include_tasks: "tasks/authentik_common.yml"
       vars:
-        oauth_apps:
-          - provider:
-              name: "webui-oauth-provider"
-              redirect_uris:
-                - url: "https://ia.{{ app_domain_name }}/oauth/oidc/callback"
-                  matching_mode: "strict"
-              client_type: "confidential"
-              sub_mode: "user_email"
-              include_claims_in_id_token: true
-              issuer_mode: "per_provider"
-              access_code_validity: "minutes=1"
-              access_token_validity: "minutes=10"
-              refresh_token_validity: "days=30"
-              scopes: "openid profile email"
-            app:
-              name: "WebUI"
-              slug: "{{ webui_oauth_slug_name }}"
-              open_in_new_tab: true
-              meta_launch_url: "https://ia.{{ app_domain_name }}"
-              meta_description: "AI WebUI for speech and language processing"
-              meta_publisher: "IA Services"
+        oauth_apps: "{{ ia_oauth_apps }}"
 
-    - name: Set WebUI OAuth credentials as facts
-      when:
-        - oauth_provider_client_id is defined
-        - oauth_provider_client_secret is defined
-        - current_oauth_provider_name == "webui-oauth-provider"
-      ansible.builtin.set_fact:
-        webui_oauth_client_id: "{{ oauth_provider_client_id }}"
-        webui_oauth_client_secret: "{{ oauth_provider_client_secret }}"
+    # The shared authentik task file sets per-app facts automatically, derived
+    # from the provider names: webui_oauth_client_id/_secret and
+    # hermes_<user>_oauth_client_id/_secret — no extra set_fact needed here
+    # (relying on the last loop iteration's state would pick the wrong app).
 
     - name: Ensure secrets directory exists for Docker secret mounts
       become: true
@@ -324,8 +478,7 @@
         state: directory
         mode: '0700'
       when:
-        - webui_oauth_client_id is defined
-        - webui_oauth_client_id | length > 0
+        - (webui_oauth_client_id | default('')) | length > 0
 
     - name: Write OAuth client ID secret file
       become: true
@@ -334,8 +487,7 @@
         dest: "{{ docker_volumes_path }}/secrets/webui_oauth_client_id"
         mode: '0600'
       when:
-        - webui_oauth_client_id is defined
-        - webui_oauth_client_id | length > 0
+        - (webui_oauth_client_id | default('')) | length > 0
 
     - name: Write OAuth client secret file
       become: true
@@ -344,8 +496,24 @@
         dest: "{{ docker_volumes_path }}/secrets/webui_oauth_client_secret"
         mode: '0600'
       when:
-        - webui_oauth_client_secret is defined
-        - webui_oauth_client_secret | length > 0
+        - (webui_oauth_client_secret | default('')) | length > 0
+
+# Hermes config.yaml (per user): the playbook owns the "managed sections"
+# (model endpoint, TTS/STT, dashboard OIDC). For EACH user in
+# hermes_users_provisioned, they are rendered from hermes-config-user.yaml
+# and deep-merged INTO that user's existing file — keys added later by the
+# dashboard or the agent are preserved, while managed keys always follow the
+# playbook. First run (no file yet) simply creates it from the template.
+# Per-user state (existing file, change flag) is handled inside
+# tasks/hermes_user.yml, included once per user so set_fact stays per-iteration.
+# Run AFTER the Authentik block above so the per-user OIDC credentials are
+# already set as facts when the merge happens.
+- name: "Hermes: provision per-user config.yaml + ownership (one include per user)"
+  # Empty loop when disabled: the include is then skipped entirely.
+  ansible.builtin.include_tasks: hermes_user.yml
+  loop: "{{ hermes_users_provisioned | default([]) }}"
+  loop_control:
+    loop_var: hermes_user
 
 - name: Create docker-compose stack file
   ansible.builtin.template:
@@ -367,10 +535,10 @@
     dest: "{{ stacks_base_path }}/ia/ollama-metrics.Dockerfile"
     mode: u=rwx,g=o=rx
 
-- name: Create OpenWebUI API proxy config
+- name: Create OpenAI gateway config (keyless OpenAI-format API for the stack)
   ansible.builtin.template:
-    src: webui-api-proxy.conf
-    dest: "{{ stacks_base_path }}/ia/webui-api-proxy.conf"
+    src: openai-gateway.conf
+    dest: "{{ stacks_base_path }}/ia/openai-gateway.conf"
     mode: u=rw,g=o=r
 
 - name: Deploy stack from a compose file
@@ -379,6 +547,29 @@
     build: "always"
     state: present
     project_src: "{{ stacks_base_path }}/ia"
+    # Remove containers that are no longer part of the compose project —
+    # in particular the legacy shared `hermes-agent` container (replaced by
+    # the per-user hermes-<slug> webapp). Its data directory stays on disk
+    # (up, unlike down, does not remove volumes) so nothing is lost.
+    remove_orphans: true
+
+- name: "Hermes: restart agents whose config changed (one per user)"
+  # The gateway reads config.yaml at boot; a plain config change does not
+  # recreate the container during the deploy step, so reload it here (after
+  # deploy, so the compose file on disk is the current one).
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - -f
+      - "{{ stacks_base_path }}/ia/docker-compose.yml"
+      - restart
+      - "hermes-{{ item }}"
+  loop: "{{ hermes_config_changed_users | default([]) }}"
+  changed_when: true
+  when:
+    - hermes_users | default([]) | length > 0
+    - hermes_config_changed_users | default([]) | length > 0
 
 - name: Wait for Ollama API tags endpoint
   ansible.builtin.uri:
@@ -520,7 +711,7 @@
     speaches_installed_model_ids: >-
       {{
         ((speaches_local_models.json.data | default([])) | map(attribute='id') | list)
-        if ((speaches_local_models.status | int) == 200 and (speaches_local_models.json is defined))
+        if ((speaches_local_models.status | int) == 200 and ((speaches_local_models.json | default(none)) is not none))
         else []
       }}
 

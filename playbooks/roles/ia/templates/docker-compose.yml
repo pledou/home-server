@@ -54,7 +54,7 @@ services:
       AUDIO_STT_OPENAI_API_KEY: "openai-api-key"
       AUDIO_STT_MODEL: "{{ speaches_stt_model }}"
       ENABLE_ADMIN_EXPORT: False
-      {% if IA_openai_api_key is defined and IA_openai_api_key != "" %}
+      {% if IA_openai_api_key | default('') != '' %}
       OPENAI_API_BASE_URLS: "{{ IA_openai_api_url }}"
       OPENAI_API_KEYS: "{{ IA_openai_api_key }}"
       {% endif %}
@@ -81,25 +81,31 @@ services:
       - webui_oauth_client_secret
       - webui_secret_key
     depends_on:
-     - ollama
-     - ollama-embeddings
-     - speaches
-     - chromadb
+      - ollama
+      - ollama-embeddings
+      - speaches
+      - chromadb
 
-  webui-api-proxy:
+  openai-gateway:
+    # Uniform, keyless OpenAI-format API for the stack (was webui-api-proxy).
+    # Chat/completions now go ollama-metrics -> Ollama (native /v1 OpenAI
+    # endpoint, no API key); TTS/STT still go to speaches. See
+    # openai-gateway.conf. "webui-api-proxy" is kept as a transition alias so
+    # already-deployed clients (e.g. a seeded Hermes config.yaml) keep working.
     labels:
       - com.centurylinklabs.watchtower.enable=true
     image: nginx:alpine
     depends_on:
-      - webui
       - speaches
+      - ollama-metrics
     restart: always
     networks:
       network:
         aliases:
+          - openai-gateway
           - webui-api-proxy
     volumes:
-      - ./webui-api-proxy.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./openai-gateway.conf:/etc/nginx/conf.d/default.conf:ro
 
 
   ollama:
@@ -315,6 +321,51 @@ services:
               capabilities: [gpu]
     {% endif %}
 
+  # Hermes Agent: ONE CONTAINER PER USER (see hermes_users in the role
+  # defaults). Each user gets a dedicated HERMES_HOME (hermes-data-<user>),
+  # their host UID/GID, a dedicated dashboard hostname and a dedicated OIDC
+  # client. The shared single-agent mode and open-terminal were removed:
+  # shared agent state = no per-user security.
+  {% for hermes_user in hermes_users_provisioned %}
+  hermes-{{ hermes_user.slug }}:
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+      - traefik.enable=true
+      - traefik.docker.network=traefik_backend
+      - traefik.constraint-label=traefik_backend
+      - traefik.http.routers.ia-hermes-{{ hermes_user.slug }}-https.rule=Host(`hermes-{{ hermes_user.slug }}.{{ app_domain_name }}`)
+      - traefik.http.routers.ia-hermes-{{ hermes_user.slug }}-https.entrypoints=https
+      - traefik.http.routers.ia-hermes-{{ hermes_user.slug }}-https.tls=true
+      - traefik.http.routers.ia-hermes-{{ hermes_user.slug }}-https.tls.certresolver=le
+      - traefik.http.services.ia-hermes-{{ hermes_user.slug }}.loadbalancer.server.port={{ hermes_webapp_port }}
+    image: "{{ hermes_agent_image }}:{{ hermes_agent_version }}"
+    # The container's main program is the long-running gateway (headless, no
+    # TTY needed). With NO command the image defaults to the interactive REPL,
+    # which exits immediately without a TTY and takes the container down with
+    # it (restart loop). The gateway's own HTTP listener serves the WEBAPP
+    # (browser Hermes Desktop) on 0.0.0.0:{{ hermes_webapp_port }} — bind,
+    # port and public_url are managed in $HERMES_HOME/config.yaml under
+    # webapp: (hermes-data-<user>/config.yaml, provisioned per user by
+    # Ansible). Webapp sign-in uses the per-user self-hosted OIDC client from
+    # the same config.yaml (dashboard.oauth.self_hosted) — no env vars needed.
+    command: hermes gateway run
+    environment:
+      # Remap the container's hermes user to this user's host UID/GID so the
+      # bind-mounted data volume (/opt/data) is writable — the image's stage2
+      # hook chowns the volume to this UID at boot ("unsafe_control_path" /
+      # read-only fixes).
+      HERMES_UID: "{{ hermes_user.uid }}"
+      HERMES_GID: "{{ hermes_user.gid }}"
+    restart: always
+    volumes:
+      - hermes-data-{{ hermes_user.slug }}:/opt/data
+    networks:
+      network:
+        aliases:
+          - hermes-{{ hermes_user.slug }}
+      traefik_backend:
+  {% endfor %}
+
   chromadb:
     labels:
       - com.centurylinklabs.watchtower.enable=true
@@ -425,6 +476,14 @@ volumes:
       type: none
       o: bind
       device: "{{ docker_volumes_path }}/chromadb"
+  {% for hermes_user in hermes_users_provisioned %}
+  hermes-data-{{ hermes_user.slug }}:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: "{{ docker_volumes_path }}/hermes-data-{{ hermes_user.slug }}"
+  {% endfor %}
   nextcloud-mcp-data:
     driver: local
     driver_opts:

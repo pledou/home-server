@@ -1,0 +1,96 @@
+# code: language=ansible
+---
+# Per-user Hermes Agent provisioning (ONE HERMES_HOME per user).
+#
+# Included from tasks/main.yml via include_tasks + loop over
+# hermes_users_provisioned with loop_var: hermes_user (dict with .username,
+# .slug, .uid, .gid). The data directory itself is created in main.yml
+# (before the Authentik block); this file only handles the managed
+# config.yaml + ownership + restart flag, and reads the per-user OIDC
+# credentials that the shared authentik task file set as facts
+# (hermes_<slug>_oauth_client_id/_secret, derived from the provider name
+# hermes-<slug>-oauth-provider).
+- name: "hermes[{{ hermes_user.username }}]: set per-user OAuth credential facts"
+  # Fact names come from the provider name hermes-<slug>-oauth-provider with
+  # dashes turned into underscores (shared authentik task file does this).
+  ansible.builtin.set_fact:
+    hermes_user_oauth_slug: "hermes-{{ hermes_user.slug }}"
+    hermes_user_oauth_client_id: "{{ vars['hermes_' ~ (hermes_user.slug | regex_replace('-', '_')) ~ '_oauth_client_id'] | default('') }}"
+    hermes_user_oauth_client_secret: "{{ vars['hermes_' ~ (hermes_user.slug | regex_replace('-', '_')) ~ '_oauth_client_secret'] | default('') }}"
+
+- name: "hermes[{{ hermes_user.username }}]: require per-user OIDC credentials"
+  ansible.builtin.assert:
+    that:
+      - hermes_user_oauth_client_id | length > 0
+      - hermes_user_oauth_client_secret | length > 0
+    fail_msg: >-
+      No OAuth credentials found for Hermes user '{{ hermes_user.username }}'
+      (expected facts hermes_{{ hermes_user.slug }}_oauth_client_id/_secret,
+      created by the Authentik block from provider
+      'hermes-{{ hermes_user.slug }}-oauth-provider').
+      Check the authentik_api_token / authentik role ran successfully.
+  when: (authentik_api_token | default('')) | length > 0
+
+# The playbook owns the "managed sections" (model endpoint, TTS/STT,
+# dashboard OIDC). On every run they are rendered from the template and
+# deep-merged INTO the existing file — keys added later by the dashboard or
+# the agent are preserved, while managed keys always follow the playbook.
+# First run (no file yet) simply creates it from the template.
+- name: "hermes[{{ hermes_user.username }}]: stat existing config.yaml"
+  become: "{{ not local_safe }}"
+  ansible.builtin.stat:
+    path: "{{ docker_volumes_path }}/hermes-data-{{ hermes_user.slug }}/config.yaml"
+  register: hermes_user_config_stat
+
+- name: "hermes[{{ hermes_user.username }}]: slurp existing config.yaml (remote file read)"
+  # slurp is a MODULE (runs on the target host), not a lookup — lookups like
+  # ansible.builtin.file read from the Ansible controller, not the target.
+  become: "{{ not local_safe }}"
+  ansible.builtin.slurp:
+    src: "{{ docker_volumes_path }}/hermes-data-{{ hermes_user.slug }}/config.yaml"
+  register: hermes_user_config_slurp
+  when: hermes_user_config_stat.stat.exists
+
+- name: "hermes[{{ hermes_user.username }}]: decode slurped config"
+  ansible.builtin.set_fact:
+    hermes_user_existing_raw: "{{ hermes_user_config_slurp.content | default('') | b64decode }}"
+
+- name: "hermes[{{ hermes_user.username }}]: merge managed sections into existing config (managed keys win)"
+  ansible.builtin.set_fact:
+    hermes_user_merged_config: >-
+      {{ (hermes_user_existing_raw | default('') | from_yaml | default({}, true))
+          | combine(lookup('ansible.builtin.template', 'hermes-config-user.yaml') | from_yaml, recursive=True) }}
+
+- name: "hermes[{{ hermes_user.username }}]: flag whether the config file content will change"
+  ansible.builtin.set_fact:
+    hermes_user_config_changed: "{{ (hermes_user_existing_raw | default('')) != (hermes_user_merged_config | to_nice_yaml) }}"
+
+- name: "hermes[{{ hermes_user.username }}]: write merged config.yaml (managed sections re-applied every run)"
+  become: "{{ not local_safe }}"
+  ansible.builtin.copy:
+    content: "{{ hermes_user_merged_config | to_nice_yaml }}"
+    dest: "{{ docker_volumes_path }}/hermes-data-{{ hermes_user.slug }}/config.yaml"
+    owner: "{{ hermes_user.uid }}"
+    group: "{{ hermes_user.gid }}"
+    mode: "0644"
+
+- name: "hermes[{{ hermes_user.username }}]: fix ownership of data dir (repairs root-owned leftovers)"
+  # The volume is dedicated to this user, so a full recursive chown is safe
+  # (unlike the image's targeted boot-time chown). Repairs config.yaml and
+  # any state files left root-owned by earlier failed boots.
+  become: "{{ not local_safe }}"
+  ansible.builtin.command:
+    argv:
+      - chown
+      - "-R"
+      - "{{ hermes_user.uid }}:{{ hermes_user.gid }}"
+      - "{{ docker_volumes_path }}/hermes-data-{{ hermes_user.slug }}"
+  changed_when: true
+
+- name: "hermes[{{ hermes_user.username }}]: flag for restart when the config changed"
+  # Slug (not username): the compose service name is hermes-<slug>.
+  ansible.builtin.set_fact:
+    hermes_config_changed_users: >-
+      {{ ((hermes_config_changed_users | default([])) + [hermes_user.slug])
+         if hermes_user_config_changed | bool
+         else (hermes_config_changed_users | default([])) }}

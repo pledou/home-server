@@ -104,6 +104,11 @@
       client_type: "{{ oauth_app.provider.client_type | default('confidential') }}"
       redirect_uris: "{{ oauth_app.provider.redirect_uris }}"
       sub_mode: "{{ oauth_app.provider.sub_mode | default('hashed_user_id') }}"
+      # REQUIRED — authentik defaults grant_types to an EMPTY list, and the
+      # authorize view rejects every authorization-code request with
+      # "invalid_request: The request is otherwise malformed" when the app has
+      # no grant types. Explicitly enable the code flow.
+      grant_types: "{{ oauth_app.provider.grant_types | default(['authorization_code']) }}"
       include_claims_in_id_token: "{{ oauth_app.provider.include_claims_in_id_token | default(true) }}"
       issuer_mode: "{{ oauth_app.provider.issuer_mode | default('per_provider') }}"
       access_code_validity: "{{ oauth_app.provider.access_code_validity | default('minutes=1') }}"
@@ -185,6 +190,92 @@
     - oauth_app.provider is defined
     - existing_oauth_provider.json.results | length > 0
 
+# In authentik (2026.x), a provider created via API has NO signing key, so its
+# JWKS endpoint is empty and clients reject the ID token with
+# "The JWK Set did not contain any keys". Generate an RSA key and attach it.
+- name: "Get OAuth provider details (check signing key): {{ oauth_app.provider.name }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/providers/oauth2/{{ oauth_provider_pk }}/"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+    validate_certs: true
+  register: oauth_provider_detail
+  when:
+    - authentik_api_token is defined
+    - oauth_provider_pk is defined
+
+- name: "Generate signing key material (RSA-2048 self-signed): {{ oauth_app.provider.name }}"
+  ansible.builtin.shell: |
+    set -e
+    DIR=$(mktemp -d)
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+      -keyout "$DIR/key.pem" -out "$DIR/cert.pem" \
+      -subj "/CN={{ oauth_app.provider.name }}-signing-key"
+    echo "KEY=$(base64 -w0 "$DIR/key.pem")"
+    echo "CERT=$(base64 -w0 "$DIR/cert.pem")"
+    rm -rf "$DIR"
+  args:
+    executable: /bin/bash
+  check_mode: false
+  register: oauth_signing_key_material
+  when:
+    - authentik_api_token is defined
+    - oauth_provider_pk is defined
+    - oauth_provider_detail.json.signing_key is defined
+    - not oauth_provider_detail.json.signing_key
+
+- name: "Decode generated key material: {{ oauth_app.provider.name }}"
+  ansible.builtin.set_fact:
+    oauth_signing_key_pem: "{{ (oauth_signing_key_material.stdout_lines | select('match', '^KEY=') | first).split('KEY=', 1)[1] | b64decode }}"
+    oauth_signing_cert_pem: "{{ (oauth_signing_key_material.stdout_lines | select('match', '^CERT=') | first).split('CERT=', 1)[1] | b64decode }}"
+  when:
+    - authentik_api_token is defined
+    - oauth_provider_pk is defined
+    - oauth_provider_detail.json.signing_key is defined
+    - not oauth_provider_detail.json.signing_key
+
+- name: "Create signing key for OAuth provider: {{ oauth_app.provider.name }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/crypto/certificatekeypairs/"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      name: "{{ oauth_app.provider.name }}-signing-key"
+      certificate_data: "{{ oauth_signing_cert_pem }}"
+      key_data: "{{ oauth_signing_key_pem }}"
+    status_code: [201, 400]
+  register: oauth_signing_key_result
+  failed_when:
+    - oauth_signing_key_result.status == 400
+    - "'already exists' not in (oauth_signing_key_result.json | string | lower)"
+  changed_when: oauth_signing_key_result.status == 201
+  when:
+    - authentik_api_token is defined
+    - oauth_provider_pk is defined
+    - oauth_provider_detail.json.signing_key is defined
+    - not oauth_provider_detail.json.signing_key
+
+- name: "Attach signing key to OAuth provider: {{ oauth_app.provider.name }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/providers/oauth2/{{ oauth_provider_pk }}/"
+    method: PATCH
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      signing_key: "{{ oauth_signing_key_result.json.pk }}"
+    status_code: [200, 400]
+  when:
+    - authentik_api_token is defined
+    - oauth_provider_pk is defined
+    - oauth_provider_detail.json.signing_key is defined
+    - not oauth_provider_detail.json.signing_key
+
 - name: "Create application: {{ oauth_app.app.name }}"
   ansible.builtin.uri:
     url: "{{ authentik_api_base_url }}/api/v3/core/applications/"
@@ -213,6 +304,133 @@
     - oauth_provider_pk is defined
     - oauth_app.app is defined
     - current_oauth_provider_name == oauth_app.provider.name
+
+# Optional restrictive access policy:
+# an expression policy, created once and bound to BOTH the provider and the
+# app, so only the owning Authentik user can authenticate against / launch
+# this dashboard's OIDC client.
+- name: "Lookup existing access policy: {{ oauth_app.policy.name | default('n/a') }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/policies/expression/?name={{ oauth_app.policy.name | urlencode }}"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+    validate_certs: true
+    status_code: [200, 404]
+  register: access_policy_lookup
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+
+- name: "Create access policy: {{ oauth_app.policy.name | default('n/a') }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/policies/expression/"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      name: "{{ oauth_app.policy.name }}"
+      expression: "{{ oauth_app.policy.expression }}"
+      description: "Managed by Ansible — owner-only access for {{ oauth_app.provider.name }}"
+    status_code: [201, 400]
+  register: access_policy_result
+  failed_when:
+    - access_policy_result.status == 400
+    - "'already exists' not in (access_policy_result.json | string | lower)"
+  changed_when: access_policy_result.status == 201
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+    - access_policy_lookup.json.results | default([]) | length == 0
+
+- name: "Set access policy PK (existing): {{ oauth_app.policy.name | default('n/a') }}"
+  ansible.builtin.set_fact:
+    access_policy_pk: "{{ access_policy_lookup.json.results[0].pk }}"
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+    - access_policy_lookup.json.results | default([]) | length > 0
+
+- name: "Set access policy PK (created): {{ oauth_app.policy.name | default('n/a') }}"
+  ansible.builtin.set_fact:
+    access_policy_pk: "{{ access_policy_result.json.pk }}"
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+    - access_policy_lookup.json.results | default([]) | length == 0
+
+- name: "Sync access policy expression: {{ oauth_app.policy.name | default('n/a') }}"
+  # If a policy with the same name already exists but its expression differs
+  # (e.g. changed in the playbook), update it in place instead of creating a
+  # duplicate. Skipped when the stored expression already matches.
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/policies/expression/{{ access_policy_pk }}/"
+    method: PATCH
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      expression: "{{ oauth_app.policy.expression }}"
+    status_code: [200]
+  register: access_policy_sync
+  changed_when: true
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+    - access_policy_pk is defined
+    - access_policy_lookup.json.results | default([]) | length > 0
+    - (access_policy_lookup.json.results[0].expression | default('')) != oauth_app.policy.expression
+
+- name: "Lookup application PK for policy binding: {{ oauth_app.app.slug | default('n/a') }}"
+  # In authentik 2026.x, policies can only be bound to a PolicyBindingModel —
+  # the Application (its pk is the binding UUID). Providers are NOT valid
+  # binding targets anymore (the API rejects them), so the policy is bound
+  # to the application only. That is exactly how the authentik UI restricts
+  # an app: the policy is evaluated when the app's login flow is started,
+  # which covers the OIDC /authorize request.
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/core/applications/?slug={{ oauth_app.app.slug | urlencode }}"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+    validate_certs: true
+    status_code: [200, 404]
+  register: access_app_lookup
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+
+- name: "Bind access policy to application: {{ oauth_app.app.name | default('n/a') }}"
+  ansible.builtin.uri:
+    url: "{{ authentik_api_base_url }}/api/v3/policies/bindings/"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ authentik_api_token }}"
+      Content-Type: "application/json"
+    body_format: json
+    body:
+      target: "{{ access_app_lookup.json.results[0].pk }}"
+      policy: "{{ access_policy_pk }}"
+      order: 0
+    status_code: [201, 400]
+  register: access_policy_app_binding
+  # Idempotency: the binding is static once created. On re-run the POST
+  # returns 400 — Authentik 2026.x wording is "The fields policy, target,
+  # order must make a unique set.", older versions said "already exists".
+  # Both mean "already bound" -> treat as ok.
+  failed_when:
+    - access_policy_app_binding.status == 400
+    - "'already exists' not in (access_policy_app_binding.json | string | lower)"
+    - "'must make a unique set' not in (access_policy_app_binding.json | string | lower)"
+  changed_when: access_policy_app_binding.status == 201
+  when:
+    - authentik_api_token is defined
+    - oauth_app.policy is defined
+    - access_policy_pk is defined
+    - access_app_lookup.json.results | default([]) | length > 0
 
 - name: "Display OAuth provider details: {{ oauth_app.provider.name }}"
   ansible.builtin.debug:
