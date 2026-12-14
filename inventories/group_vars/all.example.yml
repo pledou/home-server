@@ -147,20 +147,18 @@ frigate_proxy_auth_secret: !vault |
                            $ANSIBLE_VAULT;1.1;AES256
                            YOUR_ENCRYPTED_FRIGATE_PROXY_AUTH_SECRET_HERE
 
-HOME_ASSISTANT_TOKEN: !vault |
-                      $ANSIBLE_VAULT;1.1;AES256
-                      YOUR_ENCRYPTED_HOME_ASSISTANT_TOKEN_HERE
+# MyElectricalData (client local en UN conteneur, mode 'client')
+# Identifiants API (client_id/client_secret) : Paramètres > API sur https://www.v2.myelectricaldata.fr
+myelectricaldata_client_id: !vault |
+                           $ANSIBLE_VAULT;1.1;AES256
+                           YOUR_ENCRYPTED_MYELECTRICALDATA_CLIENT_ID_HERE
 
-myelectricaldata_PDL: !vault |
-                      $ANSIBLE_VAULT;1.1;AES256
-                      YOUR_ENCRYPTED_PDL_HERE
+myelectricaldata_client_secret: !vault |
+                                $ANSIBLE_VAULT;1.1;AES256
+                                YOUR_ENCRYPTED_MYELECTRICALDATA_CLIENT_SECRET_HERE
 
-myelectricaldata_token: !vault |
-                        $ANSIBLE_VAULT;1.1;AES256
-                        YOUR_ENCRYPTED_MYELECTRICALDATA_TOKEN_HERE
-
-myelectricaldata_name: "Home"
-myelectricaldata_plan: "Base" # "Base" or "HC/HP" or "Tempo"
+# Clé de signature des sessions : générée automatiquement par le rôle
+# (tâche "Retrive secret", stockée dans /opt/homeassistant/secrets/myelectricaldata_secret_key)
 
 unbound: true
 

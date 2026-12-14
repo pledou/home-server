@@ -58,7 +58,7 @@ This document maps Docker images used in Ansible templates to their correspondin
 | homeassistant | `homeassistant/home-assistant:stable` | `homeassistant_version` | `"stable"` *(not used in template)* |
 | esphome | `esphome/esphome:{{ esphome_version }}` | `esphome_version` | `stable` |
 | mosquitto | `eclipse-mosquitto:{{ mosquitto_version }}` | `mosquitto_version` | `2.0` |
-| myelectricaldata | `m4dm4rtig4n/myelectricaldata:{{ myelectricaldata_version }}` | `myelectricaldata_version` | `"latest"` |
+| myelectricaldata | `ghcr.io/myelectricaldata/myelectricaldata_new/client:{{ myelectricaldata_version }}` | `myelectricaldata_version` | `"latest"` |
 | frigate | `ghcr.io/blakeblackshear/frigate:stable` | `frigate_version` | `"stable"` *(not used in template)* |
 
 **Note:** Some variables are defined but not used in templates (hardcoded tags instead).

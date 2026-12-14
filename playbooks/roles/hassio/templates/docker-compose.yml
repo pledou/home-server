@@ -95,6 +95,9 @@ services:
           - mqtt    
 
   myelectricaldata:
+    # Client local en UN conteneur (mode 'client') : front (nginx, port 80) + API en 127.0.0.1:8000
+    # données SQLite dans /app/data ; exports (Home Assistant, MQTT...) configurés via l'interface web.
+    # Modes opératoire : https://myelectricaldata.github.io/myelectricaldata_new/local-client/installation/docker/
     labels:
       com.centurylinklabs.watchtower.enable: 'true'
       traefik.enable: 'true'
@@ -104,16 +107,24 @@ services:
       traefik.http.routers.myelectricaldata-https.entrypoints: https
       traefik.http.routers.myelectricaldata-https.tls: true
       traefik.http.routers.myelectricaldata-https.tls.certresolver: le
-      traefik.http.services.myelectricaldata.loadbalancer.server.port: 5000
+      traefik.http.services.myelectricaldata.loadbalancer.server.port: 80
       traefik.http.routers.myelectricaldata-https.middlewares: authentik@docker
     image: "{{ myelectricaldata_image }}:{{ myelectricaldata_version }}"
-    restart: always
+    restart: unless-stopped
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - myelectricaldata:/data:rw
+      - myelectricaldata:/app/data:rw
     environment:
       TZ: Europe/Paris
+      MED_CLIENT_ID: "{{ myelectricaldata_client_id }}"
+      MED_CLIENT_SECRET: "{{ myelectricaldata_client_secret }}"
+      # Auto-générée par le rôle (tâche "Retrive secret"), conservée entre les redémarrages
+      SECRET_KEY: "{{ myelectricaldata_secret_key }}"
+      # Valeurs par défaut des formulaires d'export (nouvelle configuration)
+      VITE_DEFAULT_MQTT_BROKER: host.docker.internal
+      VITE_DEFAULT_MQTT_PORT: "1883"
+      VITE_DEFAULT_HA_URL: "http://host.docker.internal:8123"
     networks:
       - traefik_backend
       - backend

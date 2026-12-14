@@ -613,6 +613,20 @@ docker-compose exec -u www-data nextcloud php occ db:convert-filecache-bigint
 2. Follow onboarding wizard
 3. Configure integrations for your devices
 
+#### MyElectricalData
+
+1. Access https://myelectricaldata.yourdomain.com
+2. The client mode runs as a single container (front + API, data in a local SQLite database).
+   The required API credentials (`med_client_id` / `med_client_secret`, issued in the MyElectricalData
+   web account under Settings > API) are provided through the Ansible variables
+   `myelectricaldata_client_id` and `myelectricaldata_client_secret`.
+   The `SECRET_KEY` is generated automatically by the role (the `Retrive secret` task, stored on the
+   server in `/opt/homeassistant/secrets/myelectricaldata_secret_key`) — no vault variable is required.
+3. Configure the exports (Home Assistant, MQTT, ...) in the web interface at `/export`.
+   These settings are stored in the database, not in the Ansible repository.
+4. After deployment, check that the service is healthy with `docker ps` (SQLite lives in
+   `/opt/homeassistant/myelectricaldata/`).
+
 #### Grafana
 
 1. Access https://grafana.yourdomain.com

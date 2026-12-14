@@ -1,4 +1,7 @@
 
+# Local secrets written by retrieve_password.yml (never committed)
+files/secrets/
+
 # Sensitive inventory data (use .example.yml as template)
 vault-pass.txt
 inventories/inventory.yml

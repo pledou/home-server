@@ -10,6 +10,9 @@
   vars:
     secrets:
       - mqtt_password
+      - name: myelectricaldata_secret_key
+        chars: "ascii_letters,digits,_,-"
+        length: 43
 - name: Compute facts for GPU detection
   ansible.builtin.set_fact:
     gpu: "{{ 'intel' if gpu_intel_available and gpu_frigate_prefer_intel else gpu_mode_effective | default('none') }}"
@@ -63,13 +66,6 @@
     dest: "{{ docker_volumes_path }}/mosquitto/mosquitto_passwords"
     mode: u=g=rwx,o=rx
     force: true
-- name: Copy myelectricaldata config file
-  become: "{{ not local_safe }}"
-  ansible.builtin.template:
-    src: myelectricaldata.yaml
-    dest: "{{ docker_volumes_path }}/myelectricaldata/config.yaml"
-    mode: u=g=rwx,o=rx
-    force: false
 - name: Create Bluetooth Dockerfile from template
   ansible.builtin.template:
     src: Dockerfile.bluetooth
