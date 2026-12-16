@@ -63,9 +63,10 @@ dashboard:
       scopes: "{{ hermes_dashboard_oidc_scopes }}"
 
 # Nextcloud MCP server (mcp.{{ app_domain_name }}/mcp) — added automatically
-# when the standalone backend is deployed. Auth is OAuth 2.1 (PKCE) with the
-# PUBLIC static client "hermes-client" (whitelisted in
-# nextcloud_mcp_allowed_clients, no secret, loopback redirects allowed), so
+# when the standalone backend is deployed. Auth is OAuth 2.1 (PKCE) with
+# this user's PUBLIC static client "hermes-{{ hermes_user.slug }}" (whitelisted
+# in nextcloud_mcp_allowed_clients with the per-user webapp callback
+# https://hermes-{{ hermes_user.slug }}.{{ app_domain_name }}/api/mcp/oauth/callback/nextcloud), so
 # the one-time browser authorization is done from this user's webapp (MCP
 # section) or, failing that, with
 # `docker compose exec hermes-<slug> hermes mcp auth nextcloud`, and the
@@ -77,5 +78,5 @@ mcp_servers:
     url: "https://mcp.{{ app_domain_name }}/mcp"
     auth: oauth
     oauth:
-      client_id: "{{ hermes_nextcloud_mcp_client_id }}"
+      client_id: "hermes-{{ hermes_user.slug }}"
 {% endif %}

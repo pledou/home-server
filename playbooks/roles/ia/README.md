@@ -434,14 +434,17 @@ mcp_servers:
     url: "https://mcp.<app_domain>/mcp"
     auth: oauth
     oauth:
-      client_id: "hermes-client"   # hermes_nextcloud_mcp_client_id
+      client_id: "hermes-<slug>"   # one PUBLIC static client per Hermes user
+      scopes: "openid profile email notes.read"
 ```
 
-`hermes-client` is a public static client (no secret, loopback redirects)
-already whitelisted in `nextcloud_mcp_allowed_clients`. The one-time browser
-authorization is done from the user's webapp (MCP section) or with
-`docker compose exec hermes-<slug> hermes mcp auth nextcloud`, and the tokens
-are stored in that user's `HERMES_HOME` (`mcp-tokens/`), isolated per user.
+Each user gets its own public static client (`hermes-<slug>`, no secret),
+whitelisted in `nextcloud_mcp_allowed_clients` with that user's webapp callback
+`https://hermes-<slug>.<app_domain>/api/mcp/oauth/callback/nextcloud`. The
+one-time browser authorization is done from the user's webapp (MCP section)
+or with `docker compose exec hermes-<slug> hermes mcp auth nextcloud`, and the
+tokens are stored in that user's `HERMES_HOME` (`mcp-tokens/`), isolated per
+user.
 
 ## Hermes Agent (per-user webapp)
 
