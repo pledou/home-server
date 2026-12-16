@@ -88,7 +88,7 @@ chromadb_version: "latest"
 #     (the per-user data directory is owned by them).
 # Each user's config.yaml also gets the Nextcloud MCP server automatically
 # (mcp_servers.nextcloud -> https://mcp.{{ app_domain_name }}/mcp, auth: oauth
-# with the public client hermes_nextcloud_mcp_client_id) when
+# with the per-user public client hermes-<slug>) when
 # nextcloud_mcp_backend is 'standalone'. The one-time browser login is done
 # from the user's webapp (MCP section) or, failing that, with
 # `docker compose exec hermes-<slug> hermes mcp auth nextcloud`; the tokens
@@ -213,13 +213,25 @@ nextcloud_mcp_oidc_client_id: ""
 nextcloud_mcp_oidc_client_secret: ""
 # MCP clients allowed to use the server (MCP OAuth, nextcloud-mcp-server):
 #   - nextcloud-std|<callback>: the pre-registered Nextcloud OIDC client (Open WebUI flow)
-#   - hermes_nextcloud_mcp_client_id: a PUBLIC static client (no secret,
-#     redirect http://localhost:*) used by the per-user Hermes agents. Hermes
-#     entries in config.yaml carry auth: oauth + oauth.client_id, so no DCR
-#     is needed and the loopback callback is accepted out of the box.
-hermes_nextcloud_mcp_client_id: "hermes-client"
-nextcloud_mcp_allowed_clients:
-  - nextcloud-std|https://ia.{{ app_domain_name }}/oauth/clients/mcp:nextcloud-std/callback
-  - "{{ hermes_nextcloud_mcp_client_id }}"
+#   - hermes-<slug>|<callback>: one PUBLIC static client per Hermes user (no
+#     secret), whitelisted with that user's webapp callback
+#     https://hermes-<slug>.{{ app_domain_name }}/api/mcp/oauth/callback/nextcloud.
+#     The slug is derived exactly as in the provisioning tasks (j.smith ->
+#     j-smith, explicit slug: key overrides). The same id is used as
+#     oauth.client_id in the user's config.yaml, so no DCR is needed.
+# The entries are assembled at render time by the Jinja block below (a Hermes
+# user per hermes_users entry, so the list cannot be a plain YAML list).
+# Carried as a block scalar so Ansible renders the {% for %} block when the
+# variable is read; the rendered string is a Python list literal that the
+# docker-compose template parses back into a list (from_yaml) before joining
+# with ','.
+nextcloud_mcp_allowed_clients: |-
+  {{ '[' }}
+  {{ '"nextcloud-std|https://ia.' ~ app_domain_name ~ '/oauth/clients/mcp:nextcloud-std/callback"' }}
+  {%- for hermes_user in hermes_users | default([]) -%}
+  {%- set slug = hermes_user.slug | default(hermes_user.username | regex_replace('[^a-z0-9-]', '-')) -%}
+  {{ ', "hermes-' ~ slug ~ '|https://hermes-' ~ slug ~ '.' ~ app_domain_name ~ '/api/mcp/oauth/callback/nextcloud"' }}
+  {%- endfor -%}
+  {{ ']' }}
 nextcloud_mcp_allowed_mgmt_client: "{{ nextcloud_mcp_oidc_client_id }}"
 nextcloud_mcp_encryption_seed: ""
